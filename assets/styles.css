@@ -615,3 +615,16 @@ html[data-theme="light"] .footer-credit { color: var(--text-secondary); }
 }
 
 @media print { .skip-link { display: none !important; } }
+
+/* Browser tools */
+.page-hero > p { max-width: 620px; margin-top: 18px; color: var(--text-secondary); line-height: 1.7; }
+.about-layout > aside.content-card { align-self: start; }
+.content-card.content-section > p { margin-top: 14px; }
+.content-card details { margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--border); }
+.content-card summary { cursor: pointer; font-weight: 700; font-size: .93rem; }
+.content-card summary::marker { color: var(--orange); }
+.content-card details p { margin-top: 10px; }
+@media (max-width: 390px) {
+    .brand-copy .brand-name { font-size: .86rem; }
+    .nav-actions .nav-link { padding-inline: 5px; }
+}

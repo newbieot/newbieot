@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="id" data-theme="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#080c14">
+    <meta name="color-scheme" content="dark light">
+    <title>Tools &amp; Userscripts | PosNew Hub</title>
+    <meta name="description" content="Pasang userscript Cek Resi L.3 untuk mencari banyak kiriman sekaligus di dashboard Mile. Panduan pemasangan dan penggunaan untuk Firefox dan Chrome.">
+    <meta name="author" content="Ikhsan Radiansyah">
+    <meta name="robots" content="index, follow, max-image-preview:large">
+    <link rel="canonical" href="https://posnew.com/tools">
+
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="PosNew Hub">
+    <meta property="og:title" content="Tools &amp; Userscripts | PosNew Hub">
+    <meta property="og:description" content="Pasang userscript Cek Resi L.3 untuk mencari banyak kiriman sekaligus di dashboard Mile. Panduan pemasangan dan penggunaan untuk Firefox dan Chrome.">
+    <meta property="og:url" content="https://posnew.com/tools">
+    <meta property="og:image" content="https://posnew.com/og-cover.png">
+    <meta name="twitter:card" content="summary_large_image">
+
+    <link rel="icon" href="favicon.svg" type="image/svg+xml">
+    <link rel="icon" href="favicon-32x32.png" sizes="32x32" type="image/png">
+    <link rel="apple-touch-icon" href="apple-touch-icon.png">
+    <link rel="manifest" href="site.webmanifest">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="assets/styles.css">
+
+    <script>
+        try {
+            const savedTheme = localStorage.getItem('posnew-theme');
+            const preferred = savedTheme || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+            document.documentElement.dataset.theme = preferred;
+        } catch (_) {}
+    </script>
+    <script defer src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.min.js"></script>
+    <script defer src="assets/app.js"></script>
+
+</head>
+<body>
+    <a class="skip-link" href="#main-content">Skip to content</a>
+
+    <header class="site-header">
+        <nav class="nav-shell" aria-label="Primary navigation">
+            <a class="brand" href="/" aria-label="PosNew Hub home">
+                <span class="brand-mark"><img src="favicon.svg" alt="" width="25" height="25"></span>
+                <span class="brand-copy">
+                    <span class="brand-name">PosNew Hub</span>
+                    <span class="brand-tagline">Logistics workspace</span>
+                </span>
+            </a>
+            <div class="nav-actions">
+                <a class="nav-link" href="/#workspaces"><i data-lucide="layout-grid"></i><span>Workspaces</span></a>
+                <a class="nav-link" href="/tools" aria-current="page" aria-label="Tools"><i data-lucide="wrench"></i><span>Tools</span></a>
+                <a class="nav-link" href="/about-me"><i data-lucide="user-round"></i><span>About</span></a>
+                <button class="icon-button" type="button" data-theme-toggle aria-label="Switch theme"><i data-lucide="sun"></i></button>
+            </div>
+        </nav>
+    </header>
+
+    <main class="page-main container" id="main-content">
+        <section class="page-hero">
+            <div class="eyebrow"><i data-lucide="blocks" width="16" height="16"></i>Browser tools</div>
+            <h1>Cek resi <span>L.3</span></h1>
+            <p>Tempel satu kolom resi dari Excel atau Google Sheets untuk melihat status kiriman sekaligus di dashboard Mile.</p>
+            <div class="hero-actions">
+                <a class="button button-primary" href="/L3-Resi.user.js"><i data-lucide="download"></i>Pasang userscript</a>
+                <a class="button button-secondary" href="https://board.mile.app/app/kibana#/dashboard/900393b0-cce6-11eb-b616-19e4862faa1d" target="_blank" rel="noopener noreferrer"><i data-lucide="external-link"></i>Buka dashboard L.3</a>
+            </div>
+            <div class="skill-list"><span class="skill">Userscript v1.0.1</span><span class="skill">Firefox</span><span class="skill">Chrome</span></div>
+        </section>
+        <div class="about-layout">
+            <div>
+                <section class="content-card content-section">
+                    <h2><i data-lucide="puzzle"></i>Pemasangan</h2>
+                    <p>1. Pasang pengelola userscript sesuai browser kamu.</p>
+                    <div class="skill-list">
+                        <a class="skill" href="https://addons.mozilla.org/firefox/addon/violentmonkey/">Firefox · Violentmonkey ↗</a>
+                        <a class="skill" href="https://www.tampermonkey.net/">Chrome · Tampermonkey ↗</a>
+                    </div>
+                    <p>2. Kembali ke halaman ini, klik <strong>Pasang userscript</strong>, lalu konfirmasi pemasangan di ekstensi.</p>
+                    <p>3. Buka L.3 dengan akun yang punya akses. Muat ulang tab jika sudah terbuka. Tombol <strong>Cek resi L.3</strong> muncul di kanan bawah.</p>
+                </section>
+                <section class="content-card content-section">
+                    <h2><i data-lucide="list-checks"></i>Cara pakai</h2>
+                    <p>1. Klik <strong>Cek resi L.3</strong>. Tempel satu resi per baris tanpa judul kolom. Nomor yang sama dihitung sekali.</p>
+                    <p>2. Periksa NOPEN KPRK dan kode korporat dari filter aktif. Kosongkan kolom yang ingin dicari di semua kantor atau pelanggan yang bisa kamu akses.</p>
+                    <p>3. Pilih periode dan cek apakah CANCEL, PENDING, serta RETURN perlu disertakan. Klik <strong>Terapkan di L.3</strong> untuk mengganti filter tab.</p>
+                    <p>4. Lihat <strong>Daftar Transaksi</strong>. Bandingkan jumlah hasil dengan jumlah resi unik, lalu cek Status dan Tgl Update.</p>
+                </section>
+            </div>
+            <aside class="content-card content-section">
+                <h2><i data-lucide="circle-help"></i>Panduan cepat</h2>
+                <details open>
+                    <summary>Tanggal kirim belum diketahui?</summary>
+                    <p>Pencarian awal mencakup satu tahun terakhir. Pilih dua tahun atau tentukan tanggal awal dan akhir untuk kiriman yang lebih lama.</p>
+                </details>
+                <details>
+                    <summary>Jumlah hasil kurang?</summary>
+                    <p>Jika muncul “shards failed”, hasil bisa belum lengkap. Coba periode yang lebih pendek atau masukkan kode korporat. Periksa juga filter kantor dan status yang dikecualikan.</p>
+                </details>
+                <details>
+                    <summary>File terbuka sebagai teks?</summary>
+                    <p>Salin seluruh kode. Di pengelola userscript, buat skrip baru, ganti seluruh isi editor, simpan dengan Ctrl+S, lalu muat ulang L.3.</p>
+                </details>
+                <details>
+                    <summary>Ke mana data resi dikirim?</summary>
+                    <p>Daftar dimasukkan di Mile dan menjadi bagian dari alamat dashboard di browser. PosNew tidak menerima daftar tersebut.</p>
+                </details>
+            </aside>
+        </div>
+    </main>
+
+    <footer class="site-footer">
+        <div class="footer-shell">
+            <div class="footer-brand"><i data-lucide="layers-3"></i>PosNew Hub</div>
+            <p class="footer-caption">Independent tools built to simplify B2B and retail logistics workflows.</p>
+            <a class="footer-credit" href="/about-me" aria-label="About Ikhsan Radiansyah">
+                <i data-lucide="code-2"></i><span>Built by</span> <strong>Ikhsan Radiansyah</strong> · <span data-current-year>2026</span>
+            </a>
+        </div>
+    </footer>
+</body>
+</html>
