@@ -5,16 +5,16 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="theme-color" content="#080c14">
     <meta name="color-scheme" content="dark light">
-    <title>Tools &amp; Userscripts | PosNew Hub</title>
-    <meta name="description" content="Pasang userscript Cek Resi L.3 untuk mencari banyak kiriman sekaligus di dashboard Mile. Panduan pemasangan dan penggunaan untuk Firefox dan Chrome.">
+    <title>Tools, Ekstensi &amp; Userscripts | PosNew Hub</title>
+    <meta name="description" content="Kumpulan tools browser PosNew Hub: otomasi multi-tab PGC Gagal Bayar BSU 2026 (Ekstensi Chrome &amp; Userscript) dan Cek Resi L.3 massal untuk Mile.">
     <meta name="author" content="Ikhsan Radiansyah">
     <meta name="robots" content="index, follow, max-image-preview:large">
     <link rel="canonical" href="https://posnew.com/tools">
 
     <meta property="og:type" content="website">
     <meta property="og:site_name" content="PosNew Hub">
-    <meta property="og:title" content="Tools &amp; Userscripts | PosNew Hub">
-    <meta property="og:description" content="Pasang userscript Cek Resi L.3 untuk mencari banyak kiriman sekaligus di dashboard Mile. Panduan pemasangan dan penggunaan untuk Firefox dan Chrome.">
+    <meta property="og:title" content="Tools, Ekstensi &amp; Userscripts | PosNew Hub">
+    <meta property="og:description" content="Pasang ekstensi Chrome atau userscript PGC Gagal Bayar BSU 2026 (multi-tab anti-duplikat) dan Cek Resi L.3 massal di PosNew Hub.">
     <meta property="og:url" content="https://posnew.com/tools">
     <meta property="og:image" content="https://posnew.com/og-cover.png">
     <meta name="twitter:card" content="summary_large_image">
@@ -25,7 +25,7 @@
     <link rel="manifest" href="site.webmanifest">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link rel="stylesheet" href="assets/styles.css?v=47d359e">
+    <link rel="stylesheet" href="assets/styles.css?v=20261226a">
 
     <script>
         try {
@@ -60,56 +60,134 @@
     </header>
 
     <main class="page-main container" id="main-content">
-        <section class="page-hero">
-            <div class="eyebrow"><i data-lucide="blocks" width="16" height="16"></i>Browser tools</div>
-            <h1>Cek resi <span>L.3</span></h1>
-            <p>Tempel satu kolom resi dari Excel atau Google Sheets untuk melihat status kiriman sekaligus di dashboard Mile.</p>
-            <div class="hero-actions">
-                <a class="button button-primary" href="/L3-Resi.user.js"><i data-lucide="download"></i>Pasang userscript</a>
-                <a class="button button-secondary" href="https://board.mile.app/app/kibana#/dashboard/900393b0-cce6-11eb-b616-19e4862faa1d" target="_blank" rel="noopener noreferrer"><i data-lucide="external-link"></i>Buka dashboard L.3</a>
+        <!-- TOOL 1: PGC GAGAL BAYAR AUTO-RUNNER (BSU 2026) -->
+        <article id="pgc-gagal-bayar" class="tool-section">
+            <section class="page-hero">
+                <div class="eyebrow"><i data-lucide="zap" width="16" height="16"></i>Browser tools · BSU 2026</div>
+                <h1>PGC Gagal Bayar <span>Auto-Runner</span></h1>
+                <p>Otomasi multi-tab anti-duplikat untuk pengajuan Transaksi Gagal Bayar BSU 2026 di portal POS Giro Cash (<code>/change_status</code>) dengan alasan <strong>BSU-PM Tidak Ditemukan</strong>, lampiran PDF Berita Acara, serta verifikasi server otomatis di tiap cekpos.</p>
+                <div class="hero-actions">
+                    <a class="button button-primary" href="/PGC-Gagal-Bayar-Auto.user.js"><i data-lucide="download"></i>Pasang Userscript</a>
+                    <a class="button button-secondary" href="/PGC-Gagal-Bayar-Auto-Extension.zip" download><i data-lucide="package"></i>Unduh Ekstensi Chrome (.zip)</a>
+                    <a class="button button-secondary" href="https://pgcreport.posindonesia.co.id:8011/change_status" target="_blank" rel="noopener noreferrer"><i data-lucide="external-link"></i>Buka PGC Gagal Bayar</a>
+                </div>
+                <div class="skill-list">
+                    <span class="skill">v1.0.0</span>
+                    <span class="skill">Userscript</span>
+                    <span class="skill">Ekstensi Chrome MV3</span>
+                    <span class="skill">Multi-Tab Anti-Duplikat</span>
+                    <span class="skill">Firefox · Chrome · Edge</span>
+                </div>
+                <nav class="tool-jump" aria-label="Navigasi cepat tools">
+                    <a href="#pgc-gagal-bayar"><i data-lucide="zap"></i>PGC Gagal Bayar BSU</a>
+                    <a href="#cek-resi-l3"><i data-lucide="blocks"></i>Cek Resi L.3 (Mile)</a>
+                </nav>
+            </section>
+
+            <div class="about-layout">
+                <div>
+                    <section class="content-card content-section">
+                        <h2><i data-lucide="puzzle"></i>Pemasangan</h2>
+                        <p><strong>Opsi A — Userscript (Firefox, Chrome, atau Edge):</strong></p>
+                        <div class="skill-list">
+                            <a class="skill" href="https://addons.mozilla.org/firefox/addon/violentmonkey/" target="_blank" rel="noopener noreferrer">Firefox · Violentmonkey ↗</a>
+                            <a class="skill" href="https://www.tampermonkey.net/" target="_blank" rel="noopener noreferrer">Chrome / Edge · Tampermonkey ↗</a>
+                        </div>
+                        <p>1. Pasang pengelola userscript di atas, lalu klik <strong>Pasang Userscript</strong> dan konfirmasi pemasangan.</p>
+                        <p>2. Buka <code>pgcreport.posindonesia.co.id:8011/change_status</code> (atau <code>pgc.posindonesia.co.id:8011/change_status</code>) lalu muat ulang tab.</p>
+                        <p><strong>Opsi B — Ekstensi Chrome / Edge (tanpa Tampermonkey):</strong></p>
+                        <p>1. Klik <strong>Unduh Ekstensi Chrome (.zip)</strong> lalu ekstrak seluruh isi ZIP ke sebuah folder.</p>
+                        <p>2. Buka <code>chrome://extensions</code> (atau <code>edge://extensions</code>), aktifkan <strong>Developer mode</strong>, klik <strong>Load unpacked</strong>, lalu pilih folder hasil ekstrak tersebut.</p>
+                        <p>3. Muat ulang halaman <code>/change_status</code>. Panel <strong>⚡ PGC Gagal Bayar Auto</strong> langsung muncul di kanan bawah.</p>
+                    </section>
+
+                    <section class="content-card content-section">
+                        <h2><i data-lucide="list-checks"></i>Cara pakai aman (5.000+ data)</h2>
+                        <p>1. Pada panel kanan bawah, unggah file CSV cekpos aktif (<code>Status = A</code>). File hanya perlu diunggah <strong>sekali di Tab 1</strong> dan otomatis terbaca oleh seluruh tab lainnya.</p>
+                        <p>2. Unggah file lampiran <strong>PDF Berita Acara</strong> versi ringan (&lt; 1 MB disarankan agar proses upload cepat dan lolos batas server).</p>
+                        <p>3. Pastikan alasan sudah terpilih <strong>A — BSU-PM Tidak Ditemukan</strong> (bawaan otomatis).</p>
+                        <p>4. Klik <strong>🧪 Tes 1 Data Dulu</strong> untuk memastikan 1 cekpos berhasil tersimpan dan terverifikasi hijau di server.</p>
+                        <p>5. Setelah uji coba sukses, klik <strong>▶ Mulai Tab Ini</strong> lalu klik <strong>➕ Buka +3 Tab Worker</strong> (disarankan total 3–5 tab paralel agar cepat tanpa membebani server PGC). Gunakan <strong>📥 Log CSV</strong> setelah selesai untuk mengunduh berita rekap hasil proses.</p>
+                    </section>
+                </div>
+
+                <aside class="content-card content-section">
+                    <h2><i data-lucide="circle-help"></i>Panduan cepat</h2>
+                    <details open>
+                        <summary>Apakah aman dijalankan di banyak tab sekaligus?</summary>
+                        <p>Aman. Antrean disimpan di <code>IndexedDB</code> bersama dan dikunci secara atomik memakai <code>Web Locks API</code>, sehingga mustahil dua tab memproses nomor cekpos yang sama. Bila ada tab tertutup paksa, nomor yang tertahan otomatis diambil alih tab lain setelah 90 detik.</p>
+                    </details>
+                    <details>
+                        <summary>Bagaimana jika tidak sengaja memasukkan file terbayar?</summary>
+                        <p>Tools otomatis menolak file rekonsiliasi yang berisi data <code>Status C</code> (Terbayar) atau <code>Status G</code> (Sudah Gagal Bayar). Selain itu, sebelum mengirim setiap cekpos, tools selalu memeriksa status live ke server PGC dan otomatis melewati cekpos yang sudah terbayar atau sudah gagal bayar.</p>
+                    </details>
+                    <details>
+                        <summary>Apa yang terjadi jika sesi login PGC habis atau error?</summary>
+                        <p>Jika token CSRF kedaluwarsa (HTTP 419), tools menyegarkannya otomatis. Jika sesi login habis, ukuran PDF ditolak server (HTTP 413), atau terjadi 5 error beruntun, seluruh tab langsung dijeda serentak dengan pesan error yang jelas. Setelah login ulang, cukup klik <strong>Mulai Tab Ini</strong> untuk melanjutkan dari nomor terakhir.</p>
+                    </details>
+                    <details>
+                        <summary>Ke mana data CSV dan PDF dikirim?</summary>
+                        <p>Seluruh antrean dan file PDF hanya disimpan lokal di browser kamu (origin PGC) dan dikirim langsung ke server resmi POS Giro Cash menggunakan sesi login aktif kamu. PosNew tidak menerima maupun menyimpan data penerima apa pun.</p>
+                    </details>
+                </aside>
             </div>
-            <div class="skill-list"><span class="skill">Userscript v1.0.1</span><span class="skill">Firefox</span><span class="skill">Chrome</span></div>
-        </section>
-        <div class="about-layout">
-            <div>
-                <section class="content-card content-section">
-                    <h2><i data-lucide="puzzle"></i>Pemasangan</h2>
-                    <p>1. Pasang pengelola userscript sesuai browser kamu.</p>
-                    <div class="skill-list">
-                        <a class="skill" href="https://addons.mozilla.org/firefox/addon/violentmonkey/">Firefox · Violentmonkey ↗</a>
-                        <a class="skill" href="https://www.tampermonkey.net/">Chrome · Tampermonkey ↗</a>
-                    </div>
-                    <p>2. Kembali ke halaman ini, klik <strong>Pasang userscript</strong>, lalu konfirmasi pemasangan di ekstensi.</p>
-                    <p>3. Buka L.3 dengan akun yang punya akses. Muat ulang tab jika sudah terbuka. Tombol <strong>Cek resi L.3</strong> muncul di kanan bawah.</p>
-                </section>
-                <section class="content-card content-section">
-                    <h2><i data-lucide="list-checks"></i>Cara pakai</h2>
-                    <p>1. Klik <strong>Cek resi L.3</strong>. Tempel satu resi per baris tanpa judul kolom. Nomor yang sama dihitung sekali.</p>
-                    <p>2. Periksa NOPEN KPRK dan kode korporat dari filter aktif. Kosongkan kolom yang ingin dicari di semua kantor atau pelanggan yang bisa kamu akses.</p>
-                    <p>3. Pilih periode dan cek apakah CANCEL, PENDING, serta RETURN perlu disertakan. Klik <strong>Terapkan di L.3</strong> untuk mengganti filter tab.</p>
-                    <p>4. Lihat <strong>Daftar Transaksi</strong>. Bandingkan jumlah hasil dengan jumlah resi unik, lalu cek Status dan Tgl Update.</p>
-                </section>
+        </article>
+
+        <hr class="tool-divider">
+
+        <!-- TOOL 2: CEK RESI L.3 -->
+        <article id="cek-resi-l3" class="tool-section">
+            <section class="page-hero">
+                <div class="eyebrow"><i data-lucide="blocks" width="16" height="16"></i>Browser tools · Mile</div>
+                <h1>Cek resi <span>L.3</span></h1>
+                <p>Tempel satu kolom resi dari Excel atau Google Sheets untuk melihat status kiriman sekaligus di dashboard Mile.</p>
+                <div class="hero-actions">
+                    <a class="button button-primary" href="/L3-Resi.user.js"><i data-lucide="download"></i>Pasang userscript</a>
+                    <a class="button button-secondary" href="https://board.mile.app/app/kibana#/dashboard/900393b0-cce6-11eb-b616-19e4862faa1d" target="_blank" rel="noopener noreferrer"><i data-lucide="external-link"></i>Buka dashboard L.3</a>
+                </div>
+                <div class="skill-list"><span class="skill">Userscript v1.0.1</span><span class="skill">Firefox</span><span class="skill">Chrome</span></div>
+            </section>
+            <div class="about-layout">
+                <div>
+                    <section class="content-card content-section">
+                        <h2><i data-lucide="puzzle"></i>Pemasangan</h2>
+                        <p>1. Pasang pengelola userscript sesuai browser kamu.</p>
+                        <div class="skill-list">
+                            <a class="skill" href="https://addons.mozilla.org/firefox/addon/violentmonkey/" target="_blank" rel="noopener noreferrer">Firefox · Violentmonkey ↗</a>
+                            <a class="skill" href="https://www.tampermonkey.net/" target="_blank" rel="noopener noreferrer">Chrome · Tampermonkey ↗</a>
+                        </div>
+                        <p>2. Kembali ke halaman ini, klik <strong>Pasang userscript</strong>, lalu konfirmasi pemasangan di ekstensi.</p>
+                        <p>3. Buka L.3 dengan akun yang punya akses. Muat ulang tab jika sudah terbuka. Tombol <strong>Cek resi L.3</strong> muncul di kanan bawah.</p>
+                    </section>
+                    <section class="content-card content-section">
+                        <h2><i data-lucide="list-checks"></i>Cara pakai</h2>
+                        <p>1. Klik <strong>Cek resi L.3</strong>. Tempel satu resi per baris tanpa judul kolom. Nomor yang sama dihitung sekali.</p>
+                        <p>2. Periksa NOPEN KPRK dan kode korporat dari filter aktif. Kosongkan kolom yang ingin dicari di semua kantor atau pelanggan yang bisa kamu akses.</p>
+                        <p>3. Pilih periode dan cek apakah CANCEL, PENDING, serta RETURN perlu disertakan. Klik <strong>Terapkan di L.3</strong> untuk mengganti filter tab.</p>
+                        <p>4. Lihat <strong>Daftar Transaksi</strong>. Bandingkan jumlah hasil dengan jumlah resi unik, lalu cek Status dan Tgl Update.</p>
+                    </section>
+                </div>
+                <aside class="content-card content-section">
+                    <h2><i data-lucide="circle-help"></i>Panduan cepat</h2>
+                    <details open>
+                        <summary>Tanggal kirim belum diketahui?</summary>
+                        <p>Pencarian awal mencakup satu tahun terakhir. Pilih dua tahun atau tentukan tanggal awal dan akhir untuk kiriman yang lebih lama.</p>
+                    </details>
+                    <details>
+                        <summary>Jumlah hasil kurang?</summary>
+                        <p>Jika muncul “shards failed”, hasil bisa belum lengkap. Coba periode yang lebih pendek atau masukkan kode korporat. Periksa juga filter kantor dan status yang dikecualikan.</p>
+                    </details>
+                    <details>
+                        <summary>File terbuka sebagai teks?</summary>
+                        <p>Salin seluruh kode. Di pengelola userscript, buat skrip baru, ganti seluruh isi editor, simpan dengan Ctrl+S, lalu muat ulang L.3.</p>
+                    </details>
+                    <details>
+                        <summary>Ke mana data resi dikirim?</summary>
+                        <p>Daftar dimasukkan di Mile dan menjadi bagian dari alamat dashboard di browser. PosNew tidak menerima daftar tersebut.</p>
+                    </details>
+                </aside>
             </div>
-            <aside class="content-card content-section">
-                <h2><i data-lucide="circle-help"></i>Panduan cepat</h2>
-                <details open>
-                    <summary>Tanggal kirim belum diketahui?</summary>
-                    <p>Pencarian awal mencakup satu tahun terakhir. Pilih dua tahun atau tentukan tanggal awal dan akhir untuk kiriman yang lebih lama.</p>
-                </details>
-                <details>
-                    <summary>Jumlah hasil kurang?</summary>
-                    <p>Jika muncul “shards failed”, hasil bisa belum lengkap. Coba periode yang lebih pendek atau masukkan kode korporat. Periksa juga filter kantor dan status yang dikecualikan.</p>
-                </details>
-                <details>
-                    <summary>File terbuka sebagai teks?</summary>
-                    <p>Salin seluruh kode. Di pengelola userscript, buat skrip baru, ganti seluruh isi editor, simpan dengan Ctrl+S, lalu muat ulang L.3.</p>
-                </details>
-                <details>
-                    <summary>Ke mana data resi dikirim?</summary>
-                    <p>Daftar dimasukkan di Mile dan menjadi bagian dari alamat dashboard di browser. PosNew tidak menerima daftar tersebut.</p>
-                </details>
-            </aside>
-        </div>
+        </article>
     </main>
 
     <footer class="site-footer">

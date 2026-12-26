@@ -12,3 +12,10 @@
 
 /*.svg
   Cache-Control: public, max-age=604800, must-revalidate
+
+/*.user.js
+  Content-Type: text/javascript; charset=utf-8
+  Cache-Control: public, max-age=300, must-revalidate
+
+/*.zip
+  Cache-Control: public, max-age=300, must-revalidate
