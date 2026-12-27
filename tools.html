@@ -65,16 +65,16 @@
             <section class="page-hero">
                 <div class="eyebrow"><i data-lucide="zap" width="16" height="16"></i>Browser tools · BSU 2026</div>
                 <h1>PGC Gagal Bayar <span>Auto-Runner</span></h1>
-                <p>Otomasi multi-tab anti-duplikat untuk pengajuan Transaksi Gagal Bayar BSU 2026 di portal POS Giro Cash (<code>/change_status</code>) dengan alasan <strong>BSU-PM Tidak Ditemukan</strong>, lampiran PDF Berita Acara, serta verifikasi server otomatis di tiap cekpos.</p>
+                <p>Otomasi multi-tab anti-duplikat untuk pengajuan Transaksi Gagal Bayar BSU 2026 di portal POS Giro Cash (<code>/change_status</code>) dengan <strong>pemilihan otomatis PDF Berita Acara &amp; alasan per perusahaan</strong> (<strong>Kode L — BSU-Pekerja Sedang Berlayar</strong> untuk pelayaran/marine, <strong>Kode A — BSU-PM Tidak Ditemukan</strong> untuk lainnya), plus verifikasi server otomatis di tiap cekpos.</p>
                 <div class="hero-actions">
-                    <a class="button button-primary" href="/PGC-Gagal-Bayar-Auto.user.js"><i data-lucide="download"></i>Pasang Userscript</a>
-                    <a class="button button-secondary" href="/PGC-Gagal-Bayar-Auto-Extension.zip" download><i data-lucide="package"></i>Unduh Ekstensi Chrome (.zip)</a>
+                    <a class="button button-primary" href="/PGC-Gagal-Bayar-Auto.user.js"><i data-lucide="download"></i>Pasang Userscript v2.0</a>
+                    <a class="button button-secondary" href="/PGC-Gagal-Bayar-Auto-Extension.zip" download><i data-lucide="package"></i>Unduh Ekstensi Chrome v2.0 (.zip)</a>
                     <a class="button button-secondary" href="https://pgcreport.posindonesia.co.id:8011/change_status" target="_blank" rel="noopener noreferrer"><i data-lucide="external-link"></i>Buka PGC Gagal Bayar</a>
                 </div>
                 <div class="skill-list">
-                    <span class="skill">v1.0.0</span>
-                    <span class="skill">Userscript</span>
-                    <span class="skill">Ekstensi Chrome MV3</span>
+                    <span class="skill">v2.0.0</span>
+                    <span class="skill">Auto PDF Per Perusahaan</span>
+                    <span class="skill">Auto Alasan L / A</span>
                     <span class="skill">Multi-Tab Anti-Duplikat</span>
                     <span class="skill">Firefox · Chrome · Edge</span>
                 </div>
@@ -102,12 +102,12 @@
                     </section>
 
                     <section class="content-card content-section">
-                        <h2><i data-lucide="list-checks"></i>Cara pakai aman (5.000+ data)</h2>
-                        <p>1. Pada panel kanan bawah, unggah file CSV cekpos aktif (<code>Status = A</code>). File hanya perlu diunggah <strong>sekali di Tab 1</strong> dan otomatis terbaca oleh seluruh tab lainnya.</p>
-                        <p>2. Unggah file lampiran <strong>PDF Berita Acara</strong> versi ringan (&lt; 1 MB disarankan agar proses upload cepat dan lolos batas server).</p>
-                        <p>3. Pastikan alasan sudah terpilih <strong>A — BSU-PM Tidak Ditemukan</strong> (bawaan otomatis).</p>
-                        <p>4. Klik <strong>🧪 Tes 1 Data Dulu</strong> untuk memastikan 1 cekpos berhasil tersimpan dan terverifikasi hijau di server.</p>
-                        <p>5. Setelah uji coba sukses, klik <strong>▶ Mulai Tab Ini</strong> lalu klik <strong>➕ Buka +3 Tab Worker</strong> (disarankan total 3–5 tab paralel agar cepat tanpa membebani server PGC). Gunakan <strong>📥 Log CSV</strong> setelah selesai untuk mengunduh berita rekap hasil proses.</p>
+                        <h2><i data-lucide="list-checks"></i>Cara pakai v2.0 (Mode Per Perusahaan · 1-Klik)</h2>
+                        <p>1. Pada panel kanan bawah, klik input di kotak <strong>📁 1. Pilih Folder BA Per Perusahaan</strong> lalu pilih folder <code>BA-Gagal-Bayar-Per-Perusahaan-20261227</code> (berisi <code>manifest_gagal_bayar.csv</code> + 2.165 PDF). Cukup dipilih <strong>sekali di Tab 1</strong>; seluruh PDF (~80 KB/file) otomatis tersimpan di <code>IndexedDB</code> dan terbagi ke semua tab.</p>
+                        <p>2. Tools otomatis memetakan <strong>PDF sesuai perusahaan masing-masing cekpos</strong> dan memilih alasan <strong>L — BSU-Pekerja Sedang Berlayar</strong> untuk perusahaan pelayaran/marine serta <strong>A — BSU-PM Tidak Ditemukan</strong> untuk perusahaan lainnya. Jika ada 1 PDF yang hilang, proses otomatis ditolak agar tidak pernah salah unggah PDF.</p>
+                        <p>3. Klik <strong>🧪 Tes 1 Data Dulu</strong> untuk memastikan 1 cekpos berhasil tersimpan dengan PDF &amp; alasan yang tepat dan terverifikasi hijau di server.</p>
+                        <p>4. Setelah uji coba sukses, klik <strong>▶ Mulai Tab Ini</strong> lalu klik <strong>➕ Buka +3 Tab Worker</strong> (disarankan total 3–5 tab paralel). Setelah selesai, klik <strong>📥 Log CSV</strong> untuk mengunduh rekap lengkap beserta nama perusahaan, kode alasan, dan nama file PDF yang terunggah.</p>
+                        <p><em>Catatan:</em> Mode lama <strong>1 CSV + 1 PDF Global</strong> tetap tersedia di menu lipat <em>Mode Alternatif</em> jika sewaktu-waktu dibutuhkan.</p>
                     </section>
                 </div>
 

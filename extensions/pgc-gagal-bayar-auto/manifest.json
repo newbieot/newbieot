@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "PGC Gagal Bayar Auto-Runner (KCU Batam 29400)",
-  "version": "1.0.0",
-  "description": "Otomasi multi-tab anti-duplikat untuk pengajuan Transaksi Gagal Bayar BSU 2026 di portal POS Giro Cash (pgcreport/pgc).",
+  "version": "2.0.0",
+  "description": "Otomasi multi-tab anti-duplikat Transaksi Gagal Bayar BSU 2026 di portal PGC dengan pemilihan otomatis PDF Berita Acara & alasan per perusahaan (Pelayaran L / Umum A).",
   "icons": {
     "16": "icons/icon-16.png",
     "48": "icons/icon-48.png",

@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         PGC Gagal Bayar Auto-Runner (KCU Batam 29400)
 // @namespace    https://posnew.com/tools
-// @version      1.0.0
-// @description  Otomasi multi-tab anti-duplikat untuk pengajuan Transaksi Gagal Bayar BSU 2026 di POS Giro Cash.
+// @version      2.0.0
+// @description  Otomasi multi-tab anti-duplikat Transaksi Gagal Bayar BSU 2026 di POS Giro Cash dengan pemilihan otomatis PDF Berita Acara & alasan per perusahaan (Pelayaran L / Umum A).
 // @match        https://pgcreport.posindonesia.co.id:8011/change_status*
 // @match        https://pgc.posindonesia.co.id:8011/change_status*
 // @downloadURL  https://posnew.com/PGC-Gagal-Bayar-Auto.user.js
@@ -11,11 +11,13 @@
 // @grant        none
 // @noframes
 // ==/UserScript==
-
 /* eslint-disable no-var */
 /**
- * Pure core logic for PGC Gagal Bayar Auto-Runner (KCU Batam 29400).
- * Shared by Chrome Extension, Userscript, and Node unit tests.
+ * Pure core logic for PGC Gagal Bayar Auto-Runner v2.0.0 (KCU Batam 29400).
+ * Supports both:
+ *  - Mode Per-Perusahaan (Folder BA: manifest_gagal_bayar.csv + 1 PDF per company + per-company remark L/A)
+ *  - Mode Global (1 CSV Cekpos Aktif + 1 PDF Global)
+ * Shared by Chrome Extension (MV3), Userscript, and Node unit tests.
  */
 (function (root, factory) {
   const api = factory();
@@ -28,6 +30,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   const REMARK_OPTIONS = [
     { value: 'A', label: 'BSU-PM Tidak Ditemukan' },
+    { value: 'L', label: 'BSU-Pekerja Sedang Berlayar' },
     { value: '5', label: 'BSU-PM Terima Double dengan Himbara' },
     { value: '8', label: 'BSU-NIK Beda dengan Danom' },
     { value: '9', label: 'BSU-Sudah Resign/Pindah Bagian' },
@@ -38,25 +41,169 @@
     { value: 'G', label: 'BSU-PM Tidak Merespon WA Call/Call By Number' },
     { value: 'I', label: 'BSU-PM PNS, TNI, POLRI, DPR, Tenaga Honorer PEMDA' },
     { value: 'J', label: 'BSU-Di Luar Jangkauan' },
-    { value: 'L', label: 'BSU-Pekerja Sedang Berlayar' },
     { value: 'O', label: 'BSU-Meninggal Dunia' },
     { value: 'P', label: 'BSU-Nomor Handphone Tidak Valid' }
   ];
 
+  const REMARK_MAP = Object.fromEntries(REMARK_OPTIONS.map((o) => [o.value, o.label]));
   const VOUCHER_REGEX = /\bBGU\d{15,20}\b/gi;
 
   function sanitizeFilename(name) {
     const base = String(name || 'BA_Gagal_Bayar_BSU_2026.pdf')
+      .replace(/^.*[\\/]/, '')
       .replace(/[^\w.-]+/g, '_')
       .replace(/_+/g, '_')
       .replace(/^_+|_+$/g, '');
     return base.toLowerCase().endsWith('.pdf') ? base : `${base || 'BA_Gagal_Bayar'}.pdf`;
   }
 
+  function cleanCell(raw) {
+    return String(raw ?? '')
+      .replace(/^"|"$/g, '')
+      .replace(/""/g, '"')
+      .trim();
+  }
+
   /**
-   * Parses PGC reconcile pipe-delimited CSV, comma CSV, or plain voucher text.
-   * Rejects files that contain exclusively Status 'C' (already paid) rows so users
-   * cannot accidentally load the paid reconcile CSV instead of the active (Status 'A') CSV.
+   * Parses per-company manifest_gagal_bayar.csv (pipe-delimited):
+   * nomor_voucher|perusahaan|wilayah|batch|remark|alasan|pdf_file
+   */
+  function parseManifestCsv(rawText) {
+    const text = String(rawText || '').replace(/^\uFEFF/, '');
+    const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
+    if (lines.length < 2) {
+      return {
+        ok: false,
+        error: 'EMPTY_MANIFEST',
+        message: 'File manifest_gagal_bayar.csv kosong atau tidak memiliki baris data.',
+        items: []
+      };
+    }
+
+    const headerLine = lines[0];
+    const delim = headerLine.includes('|') ? '|' : ',';
+    const headers = headerLine.split(delim).map((c) => cleanCell(c).toLowerCase());
+
+    const idxVoucher = headers.findIndex((h) => h === 'nomor_voucher' || h === 'no_voucher' || h.includes('cekpos'));
+    const idxCompany = headers.findIndex((h) => h === 'perusahaan' || h === 'nmperusahaan');
+    const idxWilayah = headers.findIndex((h) => h === 'wilayah' || h === 'nmkab');
+    const idxBatch = headers.findIndex((h) => h === 'batch' || h === 'kode_batch');
+    const idxRemark = headers.findIndex((h) => h === 'remark' || h === 'kode_alasan');
+    const idxAlasan = headers.findIndex((h) => h === 'alasan' || h === 'alasan_gagal_bayar');
+    const idxPdf = headers.findIndex((h) => h === 'pdf_file' || h === 'nama_file_pdf' || h === 'pdf');
+
+    if (idxVoucher < 0 || idxPdf < 0 || idxRemark < 0) {
+      return {
+        ok: false,
+        error: 'INVALID_MANIFEST',
+        message: 'Format manifest_gagal_bayar.csv tidak valid (kolom nomor_voucher, remark, dan pdf_file wajib ada).',
+        items: []
+      };
+    }
+
+    const seen = new Set();
+    const items = [];
+    const companies = new Set();
+    const pdfs = new Set();
+    const remarkCounts = {};
+    let skippedBadRows = 0;
+
+    for (let i = 1; i < lines.length; i++) {
+      const cols = lines[i].split(delim).map(cleanCell);
+      const voucher = (cols[idxVoucher] || '').toUpperCase();
+      if (!/^BGU\d{15,20}$/.test(voucher)) {
+        skippedBadRows++;
+        continue;
+      }
+      if (seen.has(voucher)) continue;
+      seen.add(voucher);
+
+      const rawRemark = (cols[idxRemark] || 'A').toUpperCase();
+      const remark = Object.prototype.hasOwnProperty.call(REMARK_MAP, rawRemark) ? rawRemark : 'A';
+      const company = idxCompany >= 0 ? cols[idxCompany] || '' : '';
+      const wilayah = idxWilayah >= 0 ? cols[idxWilayah] || '' : '';
+      const batch = idxBatch >= 0 ? cols[idxBatch] || '' : '';
+      const alasan = (idxAlasan >= 0 && cols[idxAlasan]) ? cols[idxAlasan] : REMARK_MAP[remark];
+      const pdfFile = String(cols[idxPdf] || '').replace(/^.*[\\/]/, '').trim();
+      if (!pdfFile) {
+        skippedBadRows++;
+        continue;
+      }
+
+      if (company) companies.add(company);
+      pdfs.add(pdfFile);
+      remarkCounts[remark] = (remarkCounts[remark] || 0) + 1;
+
+      items.push({ voucher, company, wilayah, batch, remark, alasan, pdfFile });
+    }
+
+    if (!items.length) {
+      return {
+        ok: false,
+        error: 'NO_VALID_ROWS',
+        message: 'Tidak ada baris cekpos valid di dalam manifest_gagal_bayar.csv.',
+        items: []
+      };
+    }
+
+    const maritimeCount = remarkCounts.L || 0;
+    return {
+      ok: true,
+      format: 'per_company_manifest',
+      items,
+      stats: {
+        total: items.length,
+        uniqueCompanies: companies.size,
+        uniquePdfs: pdfs.size,
+        maritimeCount,
+        otherCount: items.length - maritimeCount,
+        remarkCounts,
+        skippedBadRows
+      }
+    };
+  }
+
+  /**
+   * Validates that EVERY pdf_file referenced by manifestItems exists in the selected folder.
+   * Returns exact missing PDF list so the tool NEVER uploads a wrong company's PDF.
+   */
+  function validateFolderPackage(manifestItems, availablePdfNames) {
+    const availLower = new Map();
+    for (const rawName of availablePdfNames || []) {
+      const base = String(rawName || '').replace(/^.*[\\/]/, '').trim();
+      if (base.toLowerCase().endsWith('.pdf')) {
+        availLower.set(base.toLowerCase(), base);
+      }
+    }
+
+    const requiredSet = new Set();
+    for (const it of manifestItems || []) {
+      if (it && it.pdfFile) requiredSet.add(it.pdfFile);
+    }
+
+    const missingPdfs = [];
+    const resolvedPdfMap = {};
+    for (const reqName of requiredSet) {
+      const found = availLower.get(reqName.toLowerCase());
+      if (found) {
+        resolvedPdfMap[reqName] = found;
+      } else {
+        missingPdfs.push(reqName);
+      }
+    }
+
+    return {
+      ok: missingPdfs.length === 0 && requiredSet.size > 0,
+      requiredCount: requiredSet.size,
+      matchedCount: requiredSet.size - missingPdfs.length,
+      missingPdfs,
+      resolvedPdfMap
+    };
+  }
+
+  /**
+   * Parses PGC reconcile pipe-delimited CSV, comma CSV, or plain voucher text (Single-PDF fallback mode).
+   * Rejects Status C (paid), Status G (already failed), and manifest_gagal_bayar.csv (redirecting to Folder Mode).
    */
   function parseVoucherInput(rawText) {
     const text = String(rawText || '').replace(/^\uFEFF/, '');
@@ -65,11 +212,21 @@
       return { ok: false, error: 'EMPTY_FILE', message: 'File atau teks kosong.', vouchers: [] };
     }
 
-    // Detect PGC pipe-delimited reconcile CSV: No|"Nomor Cekpos"|...|Status|...
     const header = lines[0];
+    // Detect manifest_gagal_bayar.csv mistakenly dropped into Single-CSV mode
+    if (/nomor_voucher/i.test(header) && /pdf_file/i.test(header)) {
+      return {
+        ok: false,
+        error: 'MANIFEST_USE_FOLDER_MODE',
+        message: 'Ini file manifest_gagal_bayar.csv (Mode Per Perusahaan). Gunakan tombol "📁 Pilih Folder BA Per Perusahaan" di atas agar semua PDF per perusahaan ikut dimuat otomatis!',
+        vouchers: []
+      };
+    }
+
+    // Detect PGC pipe-delimited reconcile CSV: No|"Nomor Cekpos"|...|Status|...
     const isPgcPipe = header.includes('|') && /nomor\s*cekpos/i.test(header);
     if (isPgcPipe) {
-      const headerCols = header.split('|').map((c) => c.replace(/^"|"$/g, '').trim().toLowerCase());
+      const headerCols = header.split('|').map((c) => cleanCell(c).toLowerCase());
       const idxVoucher = headerCols.findIndex((c) => c.includes('nomor cekpos') || c.includes('voucher'));
       const idxStatus = headerCols.findIndex((c) => c === 'status');
 
@@ -78,7 +235,7 @@
         const activeVouchers = [];
         const statusCounts = {};
         for (let i = 1; i < lines.length; i++) {
-          const cols = lines[i].split('|').map((c) => c.replace(/^"|"$/g, '').trim());
+          const cols = lines[i].split('|').map(cleanCell);
           const rawV = (cols[idxVoucher] || '').toUpperCase();
           if (!/^BGU\d{15,20}$/.test(rawV)) continue;
           const st = idxStatus >= 0 ? (cols[idxStatus] || '').toUpperCase() : 'A';
@@ -102,7 +259,7 @@
           return {
             ok: false,
             error: 'FAILED_CSV_REJECTED',
-            message: `File ini berisi data yang SUDAH GAGAL BAYAR (Status G). Pilih file cekpos aktif (Status A)!`,
+            message: 'File ini berisi data yang SUDAH GAGAL BAYAR (Status G). Pilih file cekpos aktif (Status A)!',
             vouchers: [],
             statusCounts
           };
@@ -143,7 +300,6 @@
 
   function extractCsrfFromHtml(html) {
     const str = String(html || '');
-    // Prefer token inside #modal-create-change_status if present
     const modalIdx = str.indexOf('modal-create-change_status');
     const slice = modalIdx >= 0 ? str.slice(modalIdx, modalIdx + 4000) : str;
     const m =
@@ -247,7 +403,7 @@
       return {
         action: 'FATAL_PAUSE',
         code: 'PAYLOAD_TOO_LARGE',
-        message: 'Ukuran file PDF terlalu besar ditolak server (HTTP 413). Gunakan PDF ringan 1 halaman (< 1 MB)!'
+        message: 'Ukuran file PDF terlalu besar ditolak server (HTTP 413).'
       };
     }
     if (httpStatus === 401 || httpStatus === 403 || looksLikeLoginPage(finalUrl, bodyText)) {
@@ -258,7 +414,7 @@
       };
     }
     if (httpStatus === 422) {
-      let msg = `Validasi server ditolak (HTTP 422)`;
+      let msg = 'Validasi server ditolak (HTTP 422)';
       try {
         const j = JSON.parse(bodyText);
         if (j?.errors && typeof j.errors === 'object') {
@@ -280,7 +436,6 @@
       return { action: 'VALIDATION_ERROR', message: alert || `Permintaan ditolak HTTP ${httpStatus}` };
     }
 
-    // 2xx/3xx response — inspect JSON or HTML for embedded Laravel error messages
     const ct = String(contentType || '').toLowerCase();
     if (ct.includes('application/json') || /^\s*\{/.test(String(bodyText || ''))) {
       try {
@@ -308,15 +463,10 @@
     const up = String(voucher || '').trim().toUpperCase();
     if (!up) return false;
     const s = String(html || '').toUpperCase();
-    // Match inside table cell or link to avoid false positives from search input value="..."
     const tdRegex = new RegExp(`<td[^>]*>[\\s\\S]{0,120}${up}[\\s\\S]{0,120}<\\/td>`, 'i');
     return tdRegex.test(s) || s.includes(`${up}_UNPAID`);
   }
 
-  /**
-   * Pure queue claim selector (testable in Node; executed inside navigator.locks in browser).
-   * Picks the first 'pending' item, or reclaims a 'claimed' item whose lease expired.
-   */
   function pickNextClaimable(items, nowMs) {
     let staleFallback = null;
     for (const item of items) {
@@ -342,12 +492,18 @@
       already_gagal: 0,
       skip_paid: 0,
       not_found: 0,
-      error: 0
+      error: 0,
+      perCompanyCount: 0,
+      maritimeTotal: 0,
+      otherTotal: 0
     };
     for (const it of items) {
       if (Object.prototype.hasOwnProperty.call(counts, it.status)) {
         counts[it.status]++;
       }
+      if (it.pdfFile) counts.perCompanyCount++;
+      if (it.remark === 'L') counts.maritimeTotal++;
+      else counts.otherTotal++;
     }
     counts.completed = counts.done + counts.already_gagal + counts.skip_paid + counts.not_found;
     counts.remaining = counts.pending + counts.claimed;
@@ -357,13 +513,31 @@
 
   function buildAuditCsv(items) {
     const escape = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const header = ['No', 'Nomor Cekpos', 'Status Proses', 'Status Server', 'HTTP', 'Percobaan', 'Tab', 'Waktu Update', 'Keterangan'];
+    const header = [
+      'No',
+      'Nomor Cekpos',
+      'Perusahaan',
+      'Kode Alasan',
+      'Alasan Gagal Bayar',
+      'File PDF',
+      'Status Proses',
+      'Status Server',
+      'HTTP',
+      'Percobaan',
+      'Tab',
+      'Waktu Update',
+      'Keterangan'
+    ];
     const lines = [header.map(escape).join(',')];
     items.forEach((it, idx) => {
       lines.push(
         [
           idx + 1,
           it.voucher,
+          it.company || '',
+          it.remark || '',
+          it.alasan || (it.remark ? REMARK_MAP[it.remark] || '' : ''),
+          it.pdfFile || '',
           it.status,
           it.serverStatus || '',
           it.httpStatus || '',
@@ -381,7 +555,10 @@
 
   return {
     REMARK_OPTIONS,
+    REMARK_MAP,
     sanitizeFilename,
+    parseManifestCsv,
+    validateFolderPackage,
     parseVoucherInput,
     extractCsrfFromHtml,
     looksLikeLoginPage,
@@ -397,18 +574,18 @@
   };
 });
 
-
 /* global PgcGagalBayarCore */
 /**
- * PGC Gagal Bayar Auto-Runner — Multi-Tab Engine & Shadow-DOM Panel
- * Works identically inside the Chrome Extension (Manifest V3) and Tampermonkey Userscript.
+ * PGC Gagal Bayar Auto-Runner v2.0.0 — Multi-Tab Engine & Shadow-DOM Panel
+ * Works identically inside the Chrome Extension (Manifest V3) and Tampermonkey/Violentmonkey Userscript.
  *
- * Key guarantees:
- * - Zero duplicate processing across N tabs via Web Locks API (navigator.locks) + IndexedDB
- * - Single PDF & CSV upload stored once in same-origin IndexedDB, automatically shared to all tabs
- * - 3-phase server verification (Pre-check -> Store POST -> Post-verify status/table)
- * - Automatic CSRF refresh (HTTP 419), session expiry global pause, HTTP 413 protection, backoff retry
- * - Built-in "Tes 1 Data Dulu" safe verification button before starting multi-tab batch
+ * v2.0.0 Highlights:
+ * - Mode Folder BA Per Perusahaan (1-Klik): otomatis baca manifest_gagal_bayar.csv + seluruh PDF perusahaan
+ *   ke IndexedDB bersama, lalu pilih PDF & alasan PGC (Kode L Pelayaran / Kode A Umum) secara otomatis per cekpos!
+ * - Zero wrong-PDF guard: menolak submit jika PDF perusahaan tidak ditemukan (tidak pernah salah unggah PDF).
+ * - Zero duplicate processing across N tabs via Web Locks API (navigator.locks) + IndexedDB.
+ * - 3-phase server verification (Pre-check -> Store POST -> Post-verify status/table).
+ * - Backwards-compatible fallback: Mode 1 CSV + 1 PDF Global.
  */
 (function () {
   'use strict';
@@ -422,13 +599,16 @@
     return;
   }
 
+  const APP_VERSION = '2.0.0';
   const DB_NAME = 'pgc_gagal_bayar_runner_v1';
-  const DB_VERSION = 1;
+  const DB_VERSION = 2;
   const LOCK_NAME = 'pgc_gb_queue_mutex_v1';
   const BC_NAME = 'pgc_gb_broadcast_v1';
   const LEASE_MS = 90_000;
   const MAX_RETRIES = 3;
   const MAX_CONSECUTIVE_ERRORS = 5;
+  const PDF_BATCH_SIZE = 40;
+  const PDF_LRU_LIMIT = 20;
 
   const TAB_ID = `T-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
   const ORIGIN = window.location.origin;
@@ -436,25 +616,30 @@
   const IS_AUTO_WORKER = URL_PARAMS.get('gb_worker') === '1';
   const WANT_AUTO_RUN = URL_PARAMS.get('gb_autorun') === '1';
 
-  // Local runtime state for THIS tab only (persistent queue & files live in IndexedDB)
+  // Local runtime state for THIS tab only (persistent queue & PDFs live in IndexedDB)
   const local = {
     running: false,
+    importing: false,
     testingOne: false,
     stopRequested: false,
     csrfToken: '',
     currentVoucher: '',
     consecutiveErrors: 0,
     logs: [],
-    activePeers: new Map(), // tabId -> { ts, running, current }
-    rateSamples: [], // timestamps of recent global completions
+    activePeers: new Map(),
+    rateSamples: [],
     collapsed: false,
+    mode: 'folder', // 'folder' | 'single'
+    folderMeta: null,
+    storedPdfCount: 0,
+    pdfLru: new Map(), // pdfName -> { name, blob, size }
     cachedPdfMeta: null,
     cachedPdfBlob: null,
     summary: Core.summarizeQueue([])
   };
 
   // =========================================================================
-  // 1. IndexedDB Layer (Shared across all tabs on pgcreport.posindonesia.co.id:8011)
+  // 1. IndexedDB Layer v2 (Shared across all tabs on pgcreport/pgc origin)
   // =========================================================================
   let dbPromise = null;
   function openDb() {
@@ -469,6 +654,9 @@
         if (!db.objectStoreNames.contains('queue')) {
           const store = db.createObjectStore('queue', { keyPath: 'voucher' });
           store.createIndex('status', 'status', { unique: false });
+        }
+        if (!db.objectStoreNames.contains('pdfs')) {
+          db.createObjectStore('pdfs', { keyPath: 'name' });
         }
       };
       req.onsuccess = () => resolve(req.result);
@@ -497,6 +685,74 @@
     });
   }
 
+  async function idbPutPdfBatch(entries) {
+    const db = await openDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('pdfs', 'readwrite');
+      const store = tx.objectStore('pdfs');
+      const now = Date.now();
+      for (const entry of entries) {
+        store.put({
+          name: entry.name,
+          blob: entry.blob,
+          size: entry.size,
+          updatedAt: now
+        });
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+
+  async function idbGetPdf(name) {
+    const db = await openDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('pdfs', 'readonly');
+      const req = tx.objectStore('pdfs').get(name);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async function idbCountPdfs() {
+    const db = await openDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('pdfs', 'readonly');
+      const req = tx.objectStore('pdfs').count();
+      req.onsuccess = () => resolve(Number(req.result) || 0);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async function idbClearPdfs() {
+    local.pdfLru.clear();
+    const db = await openDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('pdfs', 'readwrite');
+      tx.objectStore('pdfs').clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+
+  async function getCompanyPdfCached(pdfName) {
+    if (local.pdfLru.has(pdfName)) {
+      const hit = local.pdfLru.get(pdfName);
+      local.pdfLru.delete(pdfName);
+      local.pdfLru.set(pdfName, hit);
+      return hit;
+    }
+    const rec = await idbGetPdf(pdfName);
+    if (!rec || !rec.blob) return null;
+    const entry = { name: rec.name, blob: rec.blob, size: rec.size };
+    local.pdfLru.set(pdfName, entry);
+    if (local.pdfLru.size > PDF_LRU_LIMIT) {
+      const oldestKey = local.pdfLru.keys().next().value;
+      local.pdfLru.delete(oldestKey);
+    }
+    return entry;
+  }
+
   async function idbGetAllQueue() {
     const db = await openDb();
     return new Promise((resolve, reject) => {
@@ -514,6 +770,89 @@
     return fn();
   }
 
+  /**
+   * Imports per-company manifest items:
+   * - Preserves already completed statuses (done/already_gagal/skip_paid/not_found)
+   * - Updates company/remark/pdfFile metadata for pending/error items
+   * - Prunes stale pending/error items from older CSV uploads that are no longer active
+   */
+  async function importManifestItemsMerge(manifestItems, resolvedPdfMap) {
+    return withQueueLock(async () => {
+      const db = await openDb();
+      const existing = await idbGetAllQueue();
+      const existingMap = new Map(existing.map((it) => [it.voucher, it]));
+      const incomingSet = new Set(manifestItems.map((it) => it.voucher));
+
+      let added = 0;
+      let updated = 0;
+      let keptDone = 0;
+      let prunedStale = 0;
+      const now = Date.now();
+
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction('queue', 'readwrite');
+        const store = tx.objectStore('queue');
+
+        // Prune stale pending/error entries not in the new active manifest
+        for (const oldItem of existing) {
+          if (!incomingSet.has(oldItem.voucher) && (oldItem.status === 'pending' || oldItem.status === 'error')) {
+            store.delete(oldItem.voucher);
+            prunedStale++;
+          }
+        }
+
+        for (const m of manifestItems) {
+          const canonicalPdf = (resolvedPdfMap && resolvedPdfMap[m.pdfFile]) || m.pdfFile;
+          const prev = existingMap.get(m.voucher);
+          if (prev) {
+            const isTerminal =
+              prev.status === 'done' ||
+              prev.status === 'already_gagal' ||
+              prev.status === 'skip_paid' ||
+              prev.status === 'not_found';
+            prev.company = m.company;
+            prev.wilayah = m.wilayah;
+            prev.batch = m.batch;
+            prev.remark = m.remark;
+            prev.alasan = m.alasan;
+            prev.pdfFile = canonicalPdf;
+            if (!isTerminal) {
+              prev.updatedAt = now;
+              updated++;
+            } else {
+              keptDone++;
+            }
+            store.put(prev);
+          } else {
+            store.put({
+              voucher: m.voucher,
+              company: m.company,
+              wilayah: m.wilayah,
+              batch: m.batch,
+              remark: m.remark,
+              alasan: m.alasan,
+              pdfFile: canonicalPdf,
+              status: 'pending',
+              tabId: '',
+              leaseUntil: 0,
+              attempts: 0,
+              httpStatus: 0,
+              serverStatus: '',
+              message: '',
+              updatedAt: now
+            });
+            added++;
+          }
+        }
+
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+
+      return { added, updated, keptDone, prunedStale, total: manifestItems.length };
+    });
+  }
+
   async function importVouchersMerge(vouchers) {
     return withQueueLock(async () => {
       const db = await openDb();
@@ -522,6 +861,7 @@
 
       let added = 0;
       let kept = 0;
+      const now = Date.now();
       await new Promise((resolve, reject) => {
         const tx = db.transaction('queue', 'readwrite');
         const store = tx.objectStore('queue');
@@ -531,6 +871,12 @@
           } else {
             store.put({
               voucher: v,
+              company: '',
+              wilayah: '',
+              batch: '',
+              remark: '',
+              alasan: '',
+              pdfFile: '',
               status: 'pending',
               tabId: '',
               leaseUntil: 0,
@@ -538,7 +884,7 @@
               httpStatus: 0,
               serverStatus: '',
               message: '',
-              updatedAt: Date.now()
+              updatedAt: now
             });
             added++;
           }
@@ -675,7 +1021,7 @@
   }
 
   if (bc) {
-    bc.addEventListener('message', (ev) => {
+    bc.addEventListener('message', async (ev) => {
       const msg = ev.data;
       if (!msg || msg.tabId === TAB_ID) return;
       if (msg.type === 'HEARTBEAT') {
@@ -691,9 +1037,11 @@
       } else if (msg.type === 'ITEM_FINISHED') {
         local.rateSamples.push(Date.now());
         pruneRateSamples();
-        refreshSummaryUI();
+        await refreshSummaryUI();
       } else if (msg.type === 'QUEUE_UPDATED' || msg.type === 'CONFIG_UPDATED') {
-        syncConfigFromDb().then(refreshSummaryUI);
+        local.pdfLru.clear();
+        await syncConfigFromDb();
+        await refreshSummaryUI();
       } else if (msg.type === 'GLOBAL_PAUSE') {
         local.stopRequested = true;
         local.running = false;
@@ -743,13 +1091,12 @@
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
-      const res = await fetch(url, {
+      return await fetch(url, {
         credentials: 'same-origin',
         cache: 'no-store',
         ...options,
         signal: ctrl.signal
       });
-      return res;
     } finally {
       clearTimeout(timer);
     }
@@ -820,7 +1167,6 @@
         45_000
       );
       const bodyText = await res.text();
-      // Opportunistically refresh cached CSRF token if server returned an HTML page with a fresh _token
       if (res.status >= 200 && res.status < 300) {
         const freshTok = Core.extractCsrfFromHtml(bodyText);
         if (freshTok) local.csrfToken = freshTok;
@@ -855,23 +1201,51 @@
   }
 
   // =========================================================================
-  // 4. Core Single-Voucher 3-Phase Processor
+  // 4. Core Single-Voucher 3-Phase Processor (Auto Per-Company PDF & Reason!)
   // =========================================================================
-  async function processSingleItem(item, { isTestMode = false } = {}) {
-    const voucher = item.voucher;
-    local.currentVoucher = voucher;
-    renderCurrentStatus(`Memeriksa ${voucher}…`);
-
-    const settings = (await idbGetConfig('settings')) || { remark: 'A', keterangan: '', delayMs: 250 };
-    const pdfRec = local.cachedPdfBlob
+  async function resolvePdfForItem(item) {
+    if (item.pdfFile) {
+      const companyPdf = await getCompanyPdfCached(item.pdfFile);
+      if (!companyPdf || !companyPdf.blob) {
+        return {
+          ok: false,
+          message: `PDF perusahaan "${item.pdfFile}" tidak ditemukan di penyimpanan browser. Pilih ulang Folder BA Per Perusahaan!`
+        };
+      }
+      return { ok: true, pdf: companyPdf };
+    }
+    const globalPdf = local.cachedPdfBlob
       ? { blob: local.cachedPdfBlob, name: local.cachedPdfMeta?.name || 'BA_Gagal_Bayar.pdf' }
       : await idbGetConfig('pdfFile');
+    if (!globalPdf || !globalPdf.blob) {
+      return {
+        ok: false,
+        message: 'File PDF Berita Acara belum dimuat. Pilih Folder BA Per Perusahaan atau unggah 1 PDF Global.'
+      };
+    }
+    return { ok: true, pdf: globalPdf };
+  }
 
-    if (!pdfRec || !pdfRec.blob) {
-      await updateVoucherStatus(voucher, { status: 'pending', tabId: '', attempts: Math.max(0, (item.attempts || 1) - 1) });
-      await triggerGlobalPause('File PDF Berita Acara belum diunggah. Pilih file PDF terlebih dahulu.');
+  async function processSingleItem(item, { isTestMode = false } = {}) {
+    const voucher = item.voucher;
+    const settings = (await idbGetConfig('settings')) || { remark: 'A', keterangan: '', delayMs: 250 };
+    const effectiveRemark = item.remark || settings.remark || 'A';
+    const companyShort = item.company ? item.company.slice(0, 26) : '';
+
+    local.currentVoucher = voucher;
+    renderCurrentStatus(`[${effectiveRemark}] ${voucher}${companyShort ? ' · ' + companyShort : ''}`);
+
+    const pdfLookup = await resolvePdfForItem(item);
+    if (!pdfLookup.ok) {
+      await updateVoucherStatus(voucher, {
+        status: 'pending',
+        tabId: '',
+        attempts: Math.max(0, (item.attempts || 1) - 1)
+      });
+      await triggerGlobalPause(pdfLookup.message);
       return { stop: true };
     }
+    const pdfRec = pdfLookup.pdf;
 
     try {
       // PHASE 1: Pre-check live status at PGC
@@ -925,14 +1299,14 @@
         return handleRetryableFailure(item, pre.httpStatus, pre.parsed.message, isTestMode);
       }
 
-      // PHASE 2: Submit POST /change_status/store
-      renderCurrentStatus(`Mengirim ${voucher}…`);
+      // PHASE 2: Submit POST /change_status/store with exact company PDF & exact remark (L or A)
+      renderCurrentStatus(`Kirim [${effectiveRemark}] ${voucher}…`);
       const storeRes = await submitStore({
         voucher,
         voucherData: pre.parsed.data,
         pdfBlob: pdfRec.blob,
         pdfName: pdfRec.name,
-        remark: settings.remark || 'A',
+        remark: effectiveRemark,
         keteranganTambahan: settings.keterangan || ''
       });
 
@@ -954,7 +1328,7 @@
           httpStatus: storeRes.httpStatus,
           message: storeRes.analysis.message
         });
-        addLog('err', `${voucher} → Ditolak server: ${storeRes.analysis.message}`);
+        addLog('err', `${voucher} [${effectiveRemark}] → Ditolak: ${storeRes.analysis.message}`);
         if (isTestMode) {
           showAlert('error', `Tes 1 Data ditolak server: ${storeRes.analysis.message}`);
           return { stop: true };
@@ -980,17 +1354,18 @@
           status: 'done',
           httpStatus: storeRes.httpStatus,
           serverStatus: postStatus || 'G',
-          message: `Sukses & terverifikasi server (status_voucher=${postStatus || 'G'})`
+          remark: effectiveRemark,
+          pdfFile: item.pdfFile || pdfRec.name,
+          message: `Sukses [${effectiveRemark}] · PDF: ${pdfRec.name} (status=${postStatus || 'G'})`
         });
         local.consecutiveErrors = 0;
         local.rateSamples.push(Date.now());
         pruneRateSamples();
         broadcast('ITEM_FINISHED', { voucher, status: 'done' });
-        addLog('ok', `✓ ${voucher} → Berhasil & terverifikasi (${postStatus || 'G'})`);
-        return { ok: true };
+        addLog('ok', `✓ ${voucher} [${effectiveRemark}] ${companyShort ? companyShort + ' · ' : ''}${pdfRec.name}`);
+        return { ok: true, remark: effectiveRemark, pdfName: pdfRec.name };
       }
 
-      // Fallback check: maybe PGC creates 'Pengajuan' row in /change_status while voucher stays 'A' before Otorisasi
       const tblCheck = await verifyInChangeStatusTable(voucher);
       if (tblCheck.sessionExpired) {
         await updateVoucherStatus(voucher, { status: 'pending', tabId: '' });
@@ -1002,17 +1377,18 @@
           status: 'done',
           httpStatus: storeRes.httpStatus,
           serverStatus: postStatus || 'PENGAJUAN',
-          message: 'Sukses & terverifikasi tercatat di daftar /change_status'
+          remark: effectiveRemark,
+          pdfFile: item.pdfFile || pdfRec.name,
+          message: `Sukses [${effectiveRemark}] tercatat di /change_status · PDF: ${pdfRec.name}`
         });
         local.consecutiveErrors = 0;
         local.rateSamples.push(Date.now());
         pruneRateSamples();
         broadcast('ITEM_FINISHED', { voucher, status: 'done' });
-        addLog('ok', `✓ ${voucher} → Berhasil & tercatat di /change_status`);
-        return { ok: true };
+        addLog('ok', `✓ ${voucher} [${effectiveRemark}] ${companyShort ? companyShort + ' · ' : ''}${pdfRec.name}`);
+        return { ok: true, remark: effectiveRemark, pdfName: pdfRec.name };
       }
 
-      // Neither status changed nor found in table -> treat as unverified failure!
       const failMsg = `POST HTTP ${storeRes.httpStatus} selesai namun cekpos belum berubah (status masih ${postStatus || 'A'}) & belum muncul di tabel.`;
       await updateVoucherStatus(voucher, {
         status: 'error',
@@ -1079,17 +1455,28 @@
     return new Promise((r) => setTimeout(r, ms));
   }
 
-  async function startWorkerLoop({ singleTest = false, fromBroadcast = false } = {}) {
-    if (local.running) return;
-    if (!local.cachedPdfBlob) {
-      await syncConfigFromDb();
+  function nextFrame() {
+    return new Promise((r) => requestAnimationFrame(r));
+  }
+
+  function isReadyToRun() {
+    const hasQueue = local.summary.total > 0;
+    if (!hasQueue) return false;
+    if (local.summary.perCompanyCount > 0) {
+      return local.storedPdfCount > 0;
     }
-    if (!local.cachedPdfBlob) {
-      showAlert('error', 'Pilih file PDF Berita Acara terlebih dahulu (rekomendasi: versi Ringan 1 Halaman 291 KB).');
+    return Boolean(local.cachedPdfBlob);
+  }
+
+  async function startWorkerLoop({ singleTest = false, fromBroadcast = false } = {}) {
+    if (local.running || local.importing) return;
+    await syncConfigFromDb();
+    await refreshSummaryUI();
+    if (!isReadyToRun()) {
+      showAlert('error', 'Pilih Folder BA Per Perusahaan (berisi manifest_gagal_bayar.csv + seluruh PDF) terlebih dahulu.');
       return;
     }
 
-    // Clear global pause when user explicitly clicks Mulai / Tes 1 Data
     if (!fromBroadcast) {
       await idbSetConfig('globalPause', { paused: false, reason: '', at: Date.now() });
     }
@@ -1121,9 +1508,10 @@
         await refreshSummaryUI();
         if (singleTest || res.stop) {
           if (singleTest && res.ok) {
+            const extra = res.pdfName ? ` · Alasan [${res.remark}] · PDF: ${res.pdfName}` : '';
             showAlert(
               'ok',
-              `✓ Tes 1 Data (${claim.item.voucher}) BERHASIL & terverifikasi di server! Sekarang aman untuk klik "Mulai Tab Ini" dan "Buka Tab Worker".`
+              `✓ Tes 1 Data (${claim.item.voucher}${extra}) BERHASIL & terverifikasi di server! Sekarang aman klik "Mulai Tab Ini" dan "Buka +3 Tab Worker".`
             );
           }
           break;
@@ -1156,9 +1544,9 @@
     :host { all: initial; font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; }
     * { box-sizing: border-box; }
     .panel {
-      width: 400px; max-width: calc(100vw - 24px); max-height: calc(100vh - 32px);
+      width: 412px; max-width: calc(100vw - 24px); max-height: calc(100vh - 32px);
       background: #0f172a; color: #f8fafc; border-radius: 14px;
-      border: 1px solid #334155; box-shadow: 0 20px 50px rgba(0,0,0,0.45);
+      border: 1px solid #334155; box-shadow: 0 20px 50px rgba(0,0,0,0.48);
       display: flex; flex-direction: column; overflow: hidden; font-size: 12.5px;
     }
     .panel.hidden { display: none; }
@@ -1183,10 +1571,11 @@
       padding: 4px 8px; cursor: pointer; font-size: 11px; font-weight: 600;
     }
     .hdr-btn:hover { background: rgba(255,255,255,0.22); }
-    .body { padding: 11px 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 9px; }
+    .body { padding: 10px 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
     .card { background: #1e293b; border: 1px solid #334155; border-radius: 9px; padding: 9px 10px; }
-    .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-    .lbl { font-size: 11px; color: #94a3b8; font-weight: 600; margin-bottom: 4px; display: block; }
+    .card-highlight { border-color: #F26522; background: linear-gradient(180deg, rgba(242,101,34,0.10), #1e293b 48%); }
+    .lbl { font-size: 11px; color: #cbd5e1; font-weight: 700; margin-bottom: 4px; display: block; }
+    .lbl-sub { font-size: 10.5px; color: #94a3b8; margin-bottom: 5px; display: block; line-height: 1.35; }
     .stat-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
     .stat { background: #0f172a; border: 1px solid #334155; border-radius: 7px; padding: 6px 5px; text-align: center; }
     .stat-v { font-size: 15px; font-weight: 800; color: #fff; line-height: 1.1; }
@@ -1195,14 +1584,18 @@
     .stat-v.err { color: #f87171; }
     .stat-k { font-size: 9.5px; color: #94a3b8; margin-top: 2px; }
     .prog-wrap { height: 8px; background: #0f172a; border-radius: 999px; overflow: hidden; margin-top: 7px; }
-    .prog-bar { height: 100%; width: 0%; background: linear-gradient(90deg, #F26522, #22c55e); transition: width 0.25s; }
-    .meta-line { font-size: 11px; color: #cbd5e1; margin-top: 5px; display: flex; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+    .prog-bar { height: 100%; width: 0%; background: linear-gradient(90deg, #F26522, #22c55e); transition: width 0.2s; }
+    .meta-line { font-size: 10.8px; color: #cbd5e1; margin-top: 5px; display: flex; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+    .chips { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 5px; }
+    .chip { font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 999px; border: 1px solid #334155; background: #0f172a; color: #e2e8f0; }
+    .chip-sea { border-color: #38bdf8; color: #7dd3fc; background: rgba(14,165,233,0.14); }
+    .chip-std { border-color: #fb923c; color: #fdba74; background: rgba(242,101,34,0.14); }
     input[type="file"], select, input[type="text"], input[type="number"] {
       width: 100%; background: #0f172a; color: #f8fafc; border: 1px solid #475569;
       border-radius: 6px; padding: 6px 8px; font-size: 11.5px; outline: none;
     }
     select:focus, input:focus { border-color: #F26522; }
-    .file-info { font-size: 11px; color: #93c5fd; margin-top: 4px; word-break: break-word; }
+    .file-info { font-size: 11px; color: #93c5fd; margin-top: 5px; word-break: break-word; line-height: 1.35; }
     .file-warn { font-size: 10.5px; color: #fbbf24; margin-top: 3px; }
     .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
     .btn-row-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
@@ -1229,20 +1622,24 @@
     .log-box {
       background: #020617; border: 1px solid #1e293b; border-radius: 7px;
       padding: 6px 8px; height: 105px; overflow-y: auto; font-family: ui-monospace, Consolas, monospace;
-      font-size: 10.5px; line-height: 1.4;
+      font-size: 10.3px; line-height: 1.42;
     }
     .log-ok { color: #4ade80; }
     .log-warn { color: #fbbf24; }
     .log-err { color: #f87171; }
     .log-info { color: #93c5fd; }
     .small-inline { display: grid; grid-template-columns: 1fr 82px; gap: 6px; align-items: end; }
+    details.alt-box { background: #1e293b; border: 1px solid #334155; border-radius: 9px; padding: 7px 10px; }
+    details.alt-box > summary { cursor: pointer; font-size: 11px; font-weight: 700; color: #94a3b8; list-style: none; }
+    details.alt-box[open] > summary { color: #e2e8f0; margin-bottom: 7px; }
+    .alt-inner { display: flex; flex-direction: column; gap: 7px; }
   `;
   shadow.appendChild(styleEl);
 
   const pill = document.createElement('button');
   pill.className = 'pill';
   pill.type = 'button';
-  pill.textContent = `⚡ PGC Gagal Bayar (${TAB_ID})`;
+  pill.textContent = `⚡ PGC Gagal Bayar v${APP_VERSION} (${TAB_ID})`;
   shadow.appendChild(pill);
 
   const panel = document.createElement('div');
@@ -1250,7 +1647,7 @@
   panel.innerHTML = `
     <div class="hdr">
       <div class="hdr-title">
-        <span>⚡ PGC Gagal Bayar Auto</span>
+        <span>⚡ PGC Gagal Bayar v${APP_VERSION}</span>
         <span class="badge" id="tab-badge"></span>
       </div>
       <button class="hdr-btn" id="btn-min" type="button">Perkecil</button>
@@ -1271,40 +1668,52 @@
           <span id="meta-speed">Siap</span>
         </div>
         <div class="meta-line" style="color:#94a3b8;margin-top:2px;">
-          <span id="meta-detail">Lewat (G/C/Null): 0</span>
+          <span id="meta-detail">Baru: 0 · Sudah G: 0 · Skip C: 0</span>
           <span id="meta-cur">Standby</span>
         </div>
+        <div class="chips" id="reason-chips" style="display:none;"></div>
       </div>
 
-      <div class="card">
-        <label class="lbl">1. File Daftar Cekpos Aktif (CSV / Teks BGU…)</label>
-        <input type="file" id="inp-csv" accept=".csv,.txt">
-        <div class="file-info" id="csv-info">Belum ada antrean. Pilih data_reconsile_20261226_213555.csv</div>
-      </div>
-
-      <div class="card">
-        <label class="lbl">2. Lampiran PDF Berita Acara (dibagi otomatis ke semua tab)</label>
-        <input type="file" id="inp-pdf" accept="application/pdf,.pdf">
-        <div class="file-info" id="pdf-info">Belum ada PDF. Pilih BA-Gagal-Bayar-...-Ringan-1Hal.pdf</div>
-        <div class="file-warn" id="pdf-warn" style="display:none;"></div>
+      <div class="card card-highlight">
+        <label class="lbl">📁 1. Pilih Folder BA Per Perusahaan (Otomatis PDF + Alasan)</label>
+        <span class="lbl-sub">Pilih folder <b>BA-Gagal-Bayar-Per-Perusahaan-20261227</b> (cukup sekali di Tab 1). Otomatis memetakan 1 PDF per perusahaan &amp; alasan <b>L (Berlayar)</b> / <b>A (Tidak Ditemukan)</b>.</span>
+        <input type="file" id="inp-folder" webkitdirectory directory multiple>
+        <div class="file-info" id="folder-info">Belum ada folder dimuat.</div>
       </div>
 
       <div class="card">
         <div class="small-inline">
           <div>
-            <label class="lbl">3. Alasan Gagal Bayar</label>
-            <select id="sel-remark"></select>
+            <label class="lbl">Keterangan Tambahan (Opsional)</label>
+            <input type="text" id="inp-ket" placeholder="Kosongkan atau isi catatan BA">
           </div>
           <div>
             <label class="lbl">Jeda (ms)</label>
             <input type="number" id="inp-delay" min="50" max="5000" step="50" value="250">
           </div>
         </div>
-        <div style="margin-top:6px;">
-          <label class="lbl">Keterangan Tambahan (Opsional)</label>
-          <input type="text" id="inp-ket" placeholder="Kosongkan atau isi catatan BA (opsional)">
-        </div>
       </div>
+
+      <details class="alt-box" id="alt-single-mode">
+        <summary>▸ Mode Alternatif: 1 CSV + 1 PDF Global (opsional)</summary>
+        <div class="alt-inner">
+          <div>
+            <label class="lbl">File CSV Cekpos Aktif (Status A)</label>
+            <input type="file" id="inp-csv" accept=".csv,.txt">
+            <div class="file-info" id="csv-info">Hanya dipakai jika tidak menggunakan Mode Folder Per Perusahaan.</div>
+          </div>
+          <div>
+            <label class="lbl">1 File PDF Global</label>
+            <input type="file" id="inp-pdf" accept="application/pdf,.pdf">
+            <div class="file-info" id="pdf-info">Belum ada PDF global.</div>
+            <div class="file-warn" id="pdf-warn" style="display:none;"></div>
+          </div>
+          <div>
+            <label class="lbl">Alasan Default (Mode Global saja — Mode Folder otomatis L/A)</label>
+            <select id="sel-remark"></select>
+          </div>
+        </div>
+      </details>
 
       <div class="btn-row">
         <button class="btn btn-test" id="btn-test1" type="button">🧪 Tes 1 Data Dulu</button>
@@ -1329,7 +1738,6 @@
   const $ = (id) => shadow.getElementById(id);
   $('tab-badge').textContent = IS_AUTO_WORKER ? `Worker ${TAB_ID}` : `Utama ${TAB_ID}`;
 
-  // Populate official PGC reasons (default "A" = BSU-PM Tidak Ditemukan)
   const selRemark = $('sel-remark');
   for (const opt of Core.REMARK_OPTIONS) {
     const o = document.createElement('option');
@@ -1383,7 +1791,7 @@
     } else if (s.total > 0 && s.remaining === 0) {
       $('meta-speed').textContent = 'Selesai ✓';
     } else {
-      $('meta-speed').textContent = local.running ? 'Berjalan…' : 'Siap';
+      $('meta-speed').textContent = local.running ? 'Berjalan…' : local.importing ? 'Memuat PDF…' : 'Siap';
     }
 
     pill.textContent = `⚡ PGC Gagal Bayar · ${s.completed.toLocaleString('id-ID')}/${s.total.toLocaleString('id-ID')} (${s.pct}%) · ${totalTabs} Tab`;
@@ -1399,48 +1807,83 @@
     $('st-err').textContent = s.error.toLocaleString('id-ID');
     $('prog-bar').style.width = `${s.pct}%`;
     $('meta-detail').textContent = `Baru: ${s.done} · Sudah G: ${s.already_gagal} · Skip C: ${s.skip_paid} · Null: ${s.not_found}`;
-    if (s.total > 0) {
-      $('csv-info').textContent = `Antrean tersimpan di browser: ${s.total.toLocaleString('id-ID')} cekpos (dibagi ke semua tab).`;
+
+    const chips = $('reason-chips');
+    chips.textContent = '';
+    if (s.total > 0 && s.perCompanyCount > 0) {
+      chips.style.display = 'flex';
+      const c1 = document.createElement('span');
+      c1.className = 'chip chip-sea';
+      c1.textContent = `⚓ Kode L Berlayar: ${s.maritimeTotal.toLocaleString('id-ID')}`;
+      const c2 = document.createElement('span');
+      c2.className = 'chip chip-std';
+      c2.textContent = `📋 Kode A Tidak Ditemukan: ${s.otherTotal.toLocaleString('id-ID')}`;
+      chips.appendChild(c1);
+      chips.appendChild(c2);
+    } else {
+      chips.style.display = 'none';
     }
+
     renderPeerInfo();
     updateButtonsUI();
   }
 
   function updateButtonsUI() {
-    const hasQueue = local.summary.total > 0;
-    const hasPdf = Boolean(local.cachedPdfBlob);
-    $('btn-test1').disabled = local.running || !hasQueue || !hasPdf;
-    $('btn-start').disabled = local.running || !hasQueue || !hasPdf;
+    const ready = isReadyToRun();
+    $('btn-test1').disabled = local.running || local.importing || !ready;
+    $('btn-start').disabled = local.running || local.importing || !ready;
     $('btn-start').textContent = local.running ? '⏳ Berjalan…' : '▶ Mulai Tab Ini';
-    $('btn-retry').disabled = local.running || local.summary.error === 0;
-    $('btn-reset').disabled = local.running;
-    $('btn-spawn').disabled = !hasQueue || !hasPdf;
+    $('btn-retry').disabled = local.running || local.importing || local.summary.error === 0;
+    $('btn-reset').disabled = local.running || local.importing;
+    $('btn-spawn').disabled = local.importing || !ready;
   }
 
   async function syncConfigFromDb() {
-    const [settings, pdfRec, pauseState] = await Promise.all([
+    const [settings, pdfRec, pauseState, folderMeta, pdfCount] = await Promise.all([
       idbGetConfig('settings'),
       idbGetConfig('pdfFile'),
-      idbGetConfig('globalPause')
+      idbGetConfig('globalPause'),
+      idbGetConfig('folderMeta'),
+      idbCountPdfs()
     ]);
+
+    local.storedPdfCount = pdfCount;
+    local.folderMeta = folderMeta;
+
     if (settings) {
       if (settings.remark) selRemark.value = settings.remark;
       if (typeof settings.keterangan === 'string') $('inp-ket').value = settings.keterangan;
       if (settings.delayMs) $('inp-delay').value = String(settings.delayMs);
     }
+
+    if (folderMeta && pdfCount > 0) {
+      local.mode = 'folder';
+      $('folder-info').textContent =
+        `✓ Mode Per Perusahaan siap di semua tab: ${pdfCount.toLocaleString('id-ID')} PDF · ` +
+        `${(folderMeta.total || 0).toLocaleString('id-ID')} cekpos ` +
+        `(${(folderMeta.maritimeCount || 0).toLocaleString('id-ID')} Berlayar [L], ${(folderMeta.otherCount || 0).toLocaleString('id-ID')} Umum [A]).`;
+    } else {
+      $('folder-info').textContent = 'Belum ada folder dimuat. Klik "Choose Files / Pilih Folder" lalu pilih folder BA-Gagal-Bayar-Per-Perusahaan-20261227.';
+    }
+
     if (pdfRec && pdfRec.blob) {
       local.cachedPdfBlob = pdfRec.blob;
       local.cachedPdfMeta = { name: pdfRec.name, size: pdfRec.size };
       const kb = (pdfRec.size / 1024).toFixed(1);
-      $('pdf-info').textContent = `✓ PDF siap di semua tab: ${pdfRec.name} (${kb} KB)`;
+      $('pdf-info').textContent = `✓ PDF global tersimpan: ${pdfRec.name} (${kb} KB)`;
       const warnEl = $('pdf-warn');
       if (pdfRec.size > 2 * 1024 * 1024) {
         warnEl.style.display = 'block';
-        warnEl.textContent = `⚠ Ukuran PDF ${(pdfRec.size / 1024 / 1024).toFixed(2)} MB (> 2 MB) bisa lambat atau ditolak server. Disarankan pakai versi Ringan 1 Halaman (291 KB).`;
+        warnEl.textContent = `⚠ Ukuran PDF ${(pdfRec.size / 1024 / 1024).toFixed(2)} MB (> 2 MB).`;
       } else {
         warnEl.style.display = 'none';
       }
+    } else {
+      local.cachedPdfBlob = null;
+      local.cachedPdfMeta = null;
+      $('pdf-info').textContent = 'Belum ada PDF global.';
     }
+
     if (pauseState && pauseState.paused && pauseState.reason) {
       showAlert('error', pauseState.reason);
     }
@@ -1474,6 +1917,115 @@
     });
   }
 
+  // PRIMARY v2.0.0: 1-Click Folder BA Per Perusahaan Loader
+  $('inp-folder').addEventListener('change', async (ev) => {
+    const files = Array.from(ev.target.files || []);
+    if (!files.length) return;
+    hideAlert();
+
+    const manifestFile = files.find((f) => f.name.toLowerCase() === 'manifest_gagal_bayar.csv');
+    if (!manifestFile) {
+      showAlert('error', 'File "manifest_gagal_bayar.csv" tidak ditemukan di folder yang dipilih. Pilih folder BA-Gagal-Bayar-Per-Perusahaan-20261227!');
+      ev.target.value = '';
+      return;
+    }
+
+    const pdfFiles = files.filter((f) => f.name.toLowerCase().endsWith('.pdf'));
+    if (!pdfFiles.length) {
+      showAlert('error', 'Tidak ditemukan file .pdf di dalam folder tersebut.');
+      ev.target.value = '';
+      return;
+    }
+
+    local.importing = true;
+    updateButtonsUI();
+    try {
+      $('folder-info').textContent = 'Membaca manifest_gagal_bayar.csv…';
+      const manifestText = await manifestFile.text();
+      const parsed = Core.parseManifestCsv(manifestText);
+      if (!parsed.ok) {
+        showAlert('error', parsed.message);
+        ev.target.value = '';
+        return;
+      }
+
+      const check = Core.validateFolderPackage(
+        parsed.items,
+        pdfFiles.map((f) => f.name)
+      );
+      if (!check.ok) {
+        const sample = check.missingPdfs.slice(0, 5).join(', ');
+        showAlert(
+          'error',
+          `Paket folder belum lengkap: ${check.missingPdfs.length} PDF tidak ditemukan (contoh: ${sample}). Pastikan seluruh file folder terpilih.`
+        );
+        ev.target.value = '';
+        return;
+      }
+
+      // Build map of ONLY needed PDFs referenced by manifest
+      const neededNames = new Set(Object.values(check.resolvedPdfMap));
+      const toStore = pdfFiles.filter((f) => neededNames.has(f.name));
+
+      $('folder-info').textContent = `Menyiapkan penyimpanan ${toStore.length.toLocaleString('id-ID')} PDF ke browser…`;
+      await idbClearPdfs();
+
+      let stored = 0;
+      let totalBytes = 0;
+      for (let i = 0; i < toStore.length; i += PDF_BATCH_SIZE) {
+        const slice = toStore.slice(i, i + PDF_BATCH_SIZE);
+        const batchRecords = [];
+        for (const f of slice) {
+          const buf = await f.arrayBuffer();
+          const blob = new Blob([buf], { type: 'application/pdf' });
+          totalBytes += blob.size;
+          batchRecords.push({ name: f.name, blob, size: blob.size });
+        }
+        await idbPutPdfBatch(batchRecords);
+        stored += batchRecords.length;
+        $('folder-info').textContent = `Menyimpan PDF ke browser: ${stored.toLocaleString('id-ID')} / ${toStore.length.toLocaleString('id-ID')} (${(totalBytes / 1024 / 1024).toFixed(1)} MB)…`;
+        await nextFrame();
+      }
+
+      $('folder-info').textContent = 'Menyimpan antrean cekpos ke IndexedDB…';
+      const mergeRes = await importManifestItemsMerge(parsed.items, check.resolvedPdfMap);
+
+      const meta = {
+        total: parsed.stats.total,
+        uniqueCompanies: parsed.stats.uniqueCompanies,
+        uniquePdfs: stored,
+        maritimeCount: parsed.stats.maritimeCount,
+        otherCount: parsed.stats.otherCount,
+        totalBytes,
+        loadedAt: Date.now()
+      };
+      await idbSetConfig('folderMeta', meta);
+      await idbSetConfig('globalPause', { paused: false, reason: '', at: Date.now() });
+
+      local.pdfLru.clear();
+      broadcast('QUEUE_UPDATED');
+      await syncConfigFromDb();
+      await refreshSummaryUI();
+
+      const prunedNote = mergeRes.prunedStale ? ` · ${mergeRes.prunedStale} antrean lama dibersihkan` : '';
+      addLog(
+        'ok',
+        `Folder BA dimuat: ${stored.toLocaleString('id-ID')} PDF (${(totalBytes / 1024 / 1024).toFixed(1)} MB) · ${parsed.stats.total.toLocaleString('id-ID')} cekpos (${parsed.stats.maritimeCount} Kode L, ${parsed.stats.otherCount} Kode A)${prunedNote}`
+      );
+      showAlert(
+        'ok',
+        `✓ Siap! ${stored.toLocaleString('id-ID')} PDF perusahaan & ${parsed.stats.total.toLocaleString('id-ID')} cekpos otomatis tersimpan di semua tab (${parsed.stats.maritimeCount} Pelayaran [L] · ${parsed.stats.otherCount} Umum [A]).`
+      );
+    } catch (err) {
+      showAlert('error', `Gagal memuat folder BA: ${err?.message || err}`);
+      addLog('err', `Gagal memuat folder BA: ${err?.message || err}`);
+    } finally {
+      local.importing = false;
+      updateButtonsUI();
+    }
+  });
+
+  // ALTERNATIVE: Single CSV + Single PDF Mode
   $('inp-csv').addEventListener('change', async (ev) => {
     const file = ev.target.files?.[0];
     if (!file) return;
@@ -1490,8 +2042,8 @@
       broadcast('QUEUE_UPDATED');
       await refreshSummaryUI();
       const extra = parsed.skippedNonActive ? ` (${parsed.skippedNonActive} baris non-aktif dilewati)` : '';
-      addLog('ok', `CSV dimuat: +${res.added.toLocaleString('id-ID')} baru, ${res.kept.toLocaleString('id-ID')} sudah ada${extra}`);
-      showAlert('ok', `✓ ${res.total.toLocaleString('id-ID')} cekpos siap diproses (dibagi otomatis ke semua tab).`);
+      addLog('ok', `CSV Global dimuat: +${res.added.toLocaleString('id-ID')} baru, ${res.kept.toLocaleString('id-ID')} sudah ada${extra}`);
+      showAlert('ok', `✓ ${res.total.toLocaleString('id-ID')} cekpos siap diproses (Mode 1 PDF Global).`);
     } catch (err) {
       showAlert('error', `Gagal membaca file CSV: ${err.message}`);
     }
@@ -1516,7 +2068,7 @@
       broadcast('CONFIG_UPDATED');
       await syncConfigFromDb();
       updateButtonsUI();
-      addLog('ok', `PDF disimpan (${(blob.size / 1024).toFixed(1)} KB) — otomatis tersedia di semua tab.`);
+      addLog('ok', `PDF Global disimpan (${(blob.size / 1024).toFixed(1)} KB).`);
     } catch (err) {
       showAlert('error', `Gagal menyimpan PDF: ${err.message}`);
     }
@@ -1544,14 +2096,13 @@
         { type: 'OPEN_WORKER_TABS', count, origin: ORIGIN, autoRun: local.running },
         (resp) => {
           if (resp && resp.ok) {
-            addLog('info', `Membuka ${resp.count} tab worker baru (berbagi antrean anti-duplikat).`);
+            addLog('info', `Membuka ${resp.count} tab worker baru (otomatis berbagi antrean & PDF per perusahaan).`);
           } else {
             showAlert('error', `Gagal membuka tab: ${resp?.error || 'unknown'}`);
           }
         }
       );
     } else {
-      // Userscript fallback via window.open
       const url = `${ORIGIN}/change_status?gb_worker=1&gb_autorun=${local.running ? '1' : '0'}`;
       let opened = 0;
       for (let i = 0; i < count; i++) {
@@ -1591,15 +2142,21 @@
   });
 
   $('btn-reset').addEventListener('click', async () => {
-    if (!window.confirm('Reset seluruh antrean gagal bayar di browser ini? (Data yang sudah masuk di server PGC tidak terhapus.)')) {
+    if (!window.confirm('Reset seluruh antrean & cache PDF lokal di browser ini? (Data yang sudah masuk di server PGC tidak terhapus.)')) {
       return;
     }
     await clearAllQueue();
+    await idbClearPdfs();
+    await idbSetConfig('folderMeta', null);
+    await idbSetConfig('pdfFile', null);
     await idbSetConfig('globalPause', { paused: false, reason: '', at: Date.now() });
+    local.cachedPdfBlob = null;
+    local.cachedPdfMeta = null;
     hideAlert();
     broadcast('QUEUE_UPDATED');
+    await syncConfigFromDb();
     await refreshSummaryUI();
-    addLog('warn', 'Antrean lokal di-reset.');
+    addLog('warn', 'Antrean & cache PDF lokal di-reset.');
   });
 
   // =========================================================================
@@ -1610,9 +2167,9 @@
     await syncConfigFromDb();
     await refreshSummaryUI();
     broadcast('HEARTBEAT', { running: false, current: '' });
-    addLog('info', `Panel siap (${TAB_ID}). CSRF: ${local.csrfToken ? 'terdeteksi ✓' : 'auto-fetch'}`);
+    addLog('info', `Panel v${APP_VERSION} siap (${TAB_ID}). CSRF: ${local.csrfToken ? 'terdeteksi ✓' : 'auto-fetch'}`);
 
-    if (IS_AUTO_WORKER && WANT_AUTO_RUN && local.summary.remaining > 0 && local.cachedPdfBlob) {
+    if (IS_AUTO_WORKER && WANT_AUTO_RUN && local.summary.remaining > 0 && isReadyToRun()) {
       addLog('info', 'Mode worker otomatis aktif — mulai memproses antrean…');
       await sleep(800 + Math.floor(Math.random() * 600));
       startWorkerLoop({ singleTest: false });

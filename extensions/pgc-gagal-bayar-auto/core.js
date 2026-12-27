@@ -1,7 +1,10 @@
 /* eslint-disable no-var */
 /**
- * Pure core logic for PGC Gagal Bayar Auto-Runner (KCU Batam 29400).
- * Shared by Chrome Extension, Userscript, and Node unit tests.
+ * Pure core logic for PGC Gagal Bayar Auto-Runner v2.0.0 (KCU Batam 29400).
+ * Supports both:
+ *  - Mode Per-Perusahaan (Folder BA: manifest_gagal_bayar.csv + 1 PDF per company + per-company remark L/A)
+ *  - Mode Global (1 CSV Cekpos Aktif + 1 PDF Global)
+ * Shared by Chrome Extension (MV3), Userscript, and Node unit tests.
  */
 (function (root, factory) {
   const api = factory();
@@ -14,6 +17,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   const REMARK_OPTIONS = [
     { value: 'A', label: 'BSU-PM Tidak Ditemukan' },
+    { value: 'L', label: 'BSU-Pekerja Sedang Berlayar' },
     { value: '5', label: 'BSU-PM Terima Double dengan Himbara' },
     { value: '8', label: 'BSU-NIK Beda dengan Danom' },
     { value: '9', label: 'BSU-Sudah Resign/Pindah Bagian' },
@@ -24,25 +28,169 @@
     { value: 'G', label: 'BSU-PM Tidak Merespon WA Call/Call By Number' },
     { value: 'I', label: 'BSU-PM PNS, TNI, POLRI, DPR, Tenaga Honorer PEMDA' },
     { value: 'J', label: 'BSU-Di Luar Jangkauan' },
-    { value: 'L', label: 'BSU-Pekerja Sedang Berlayar' },
     { value: 'O', label: 'BSU-Meninggal Dunia' },
     { value: 'P', label: 'BSU-Nomor Handphone Tidak Valid' }
   ];
 
+  const REMARK_MAP = Object.fromEntries(REMARK_OPTIONS.map((o) => [o.value, o.label]));
   const VOUCHER_REGEX = /\bBGU\d{15,20}\b/gi;
 
   function sanitizeFilename(name) {
     const base = String(name || 'BA_Gagal_Bayar_BSU_2026.pdf')
+      .replace(/^.*[\\/]/, '')
       .replace(/[^\w.-]+/g, '_')
       .replace(/_+/g, '_')
       .replace(/^_+|_+$/g, '');
     return base.toLowerCase().endsWith('.pdf') ? base : `${base || 'BA_Gagal_Bayar'}.pdf`;
   }
 
+  function cleanCell(raw) {
+    return String(raw ?? '')
+      .replace(/^"|"$/g, '')
+      .replace(/""/g, '"')
+      .trim();
+  }
+
   /**
-   * Parses PGC reconcile pipe-delimited CSV, comma CSV, or plain voucher text.
-   * Rejects files that contain exclusively Status 'C' (already paid) rows so users
-   * cannot accidentally load the paid reconcile CSV instead of the active (Status 'A') CSV.
+   * Parses per-company manifest_gagal_bayar.csv (pipe-delimited):
+   * nomor_voucher|perusahaan|wilayah|batch|remark|alasan|pdf_file
+   */
+  function parseManifestCsv(rawText) {
+    const text = String(rawText || '').replace(/^\uFEFF/, '');
+    const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
+    if (lines.length < 2) {
+      return {
+        ok: false,
+        error: 'EMPTY_MANIFEST',
+        message: 'File manifest_gagal_bayar.csv kosong atau tidak memiliki baris data.',
+        items: []
+      };
+    }
+
+    const headerLine = lines[0];
+    const delim = headerLine.includes('|') ? '|' : ',';
+    const headers = headerLine.split(delim).map((c) => cleanCell(c).toLowerCase());
+
+    const idxVoucher = headers.findIndex((h) => h === 'nomor_voucher' || h === 'no_voucher' || h.includes('cekpos'));
+    const idxCompany = headers.findIndex((h) => h === 'perusahaan' || h === 'nmperusahaan');
+    const idxWilayah = headers.findIndex((h) => h === 'wilayah' || h === 'nmkab');
+    const idxBatch = headers.findIndex((h) => h === 'batch' || h === 'kode_batch');
+    const idxRemark = headers.findIndex((h) => h === 'remark' || h === 'kode_alasan');
+    const idxAlasan = headers.findIndex((h) => h === 'alasan' || h === 'alasan_gagal_bayar');
+    const idxPdf = headers.findIndex((h) => h === 'pdf_file' || h === 'nama_file_pdf' || h === 'pdf');
+
+    if (idxVoucher < 0 || idxPdf < 0 || idxRemark < 0) {
+      return {
+        ok: false,
+        error: 'INVALID_MANIFEST',
+        message: 'Format manifest_gagal_bayar.csv tidak valid (kolom nomor_voucher, remark, dan pdf_file wajib ada).',
+        items: []
+      };
+    }
+
+    const seen = new Set();
+    const items = [];
+    const companies = new Set();
+    const pdfs = new Set();
+    const remarkCounts = {};
+    let skippedBadRows = 0;
+
+    for (let i = 1; i < lines.length; i++) {
+      const cols = lines[i].split(delim).map(cleanCell);
+      const voucher = (cols[idxVoucher] || '').toUpperCase();
+      if (!/^BGU\d{15,20}$/.test(voucher)) {
+        skippedBadRows++;
+        continue;
+      }
+      if (seen.has(voucher)) continue;
+      seen.add(voucher);
+
+      const rawRemark = (cols[idxRemark] || 'A').toUpperCase();
+      const remark = Object.prototype.hasOwnProperty.call(REMARK_MAP, rawRemark) ? rawRemark : 'A';
+      const company = idxCompany >= 0 ? cols[idxCompany] || '' : '';
+      const wilayah = idxWilayah >= 0 ? cols[idxWilayah] || '' : '';
+      const batch = idxBatch >= 0 ? cols[idxBatch] || '' : '';
+      const alasan = (idxAlasan >= 0 && cols[idxAlasan]) ? cols[idxAlasan] : REMARK_MAP[remark];
+      const pdfFile = String(cols[idxPdf] || '').replace(/^.*[\\/]/, '').trim();
+      if (!pdfFile) {
+        skippedBadRows++;
+        continue;
+      }
+
+      if (company) companies.add(company);
+      pdfs.add(pdfFile);
+      remarkCounts[remark] = (remarkCounts[remark] || 0) + 1;
+
+      items.push({ voucher, company, wilayah, batch, remark, alasan, pdfFile });
+    }
+
+    if (!items.length) {
+      return {
+        ok: false,
+        error: 'NO_VALID_ROWS',
+        message: 'Tidak ada baris cekpos valid di dalam manifest_gagal_bayar.csv.',
+        items: []
+      };
+    }
+
+    const maritimeCount = remarkCounts.L || 0;
+    return {
+      ok: true,
+      format: 'per_company_manifest',
+      items,
+      stats: {
+        total: items.length,
+        uniqueCompanies: companies.size,
+        uniquePdfs: pdfs.size,
+        maritimeCount,
+        otherCount: items.length - maritimeCount,
+        remarkCounts,
+        skippedBadRows
+      }
+    };
+  }
+
+  /**
+   * Validates that EVERY pdf_file referenced by manifestItems exists in the selected folder.
+   * Returns exact missing PDF list so the tool NEVER uploads a wrong company's PDF.
+   */
+  function validateFolderPackage(manifestItems, availablePdfNames) {
+    const availLower = new Map();
+    for (const rawName of availablePdfNames || []) {
+      const base = String(rawName || '').replace(/^.*[\\/]/, '').trim();
+      if (base.toLowerCase().endsWith('.pdf')) {
+        availLower.set(base.toLowerCase(), base);
+      }
+    }
+
+    const requiredSet = new Set();
+    for (const it of manifestItems || []) {
+      if (it && it.pdfFile) requiredSet.add(it.pdfFile);
+    }
+
+    const missingPdfs = [];
+    const resolvedPdfMap = {};
+    for (const reqName of requiredSet) {
+      const found = availLower.get(reqName.toLowerCase());
+      if (found) {
+        resolvedPdfMap[reqName] = found;
+      } else {
+        missingPdfs.push(reqName);
+      }
+    }
+
+    return {
+      ok: missingPdfs.length === 0 && requiredSet.size > 0,
+      requiredCount: requiredSet.size,
+      matchedCount: requiredSet.size - missingPdfs.length,
+      missingPdfs,
+      resolvedPdfMap
+    };
+  }
+
+  /**
+   * Parses PGC reconcile pipe-delimited CSV, comma CSV, or plain voucher text (Single-PDF fallback mode).
+   * Rejects Status C (paid), Status G (already failed), and manifest_gagal_bayar.csv (redirecting to Folder Mode).
    */
   function parseVoucherInput(rawText) {
     const text = String(rawText || '').replace(/^\uFEFF/, '');
@@ -51,11 +199,21 @@
       return { ok: false, error: 'EMPTY_FILE', message: 'File atau teks kosong.', vouchers: [] };
     }
 
-    // Detect PGC pipe-delimited reconcile CSV: No|"Nomor Cekpos"|...|Status|...
     const header = lines[0];
+    // Detect manifest_gagal_bayar.csv mistakenly dropped into Single-CSV mode
+    if (/nomor_voucher/i.test(header) && /pdf_file/i.test(header)) {
+      return {
+        ok: false,
+        error: 'MANIFEST_USE_FOLDER_MODE',
+        message: 'Ini file manifest_gagal_bayar.csv (Mode Per Perusahaan). Gunakan tombol "📁 Pilih Folder BA Per Perusahaan" di atas agar semua PDF per perusahaan ikut dimuat otomatis!',
+        vouchers: []
+      };
+    }
+
+    // Detect PGC pipe-delimited reconcile CSV: No|"Nomor Cekpos"|...|Status|...
     const isPgcPipe = header.includes('|') && /nomor\s*cekpos/i.test(header);
     if (isPgcPipe) {
-      const headerCols = header.split('|').map((c) => c.replace(/^"|"$/g, '').trim().toLowerCase());
+      const headerCols = header.split('|').map((c) => cleanCell(c).toLowerCase());
       const idxVoucher = headerCols.findIndex((c) => c.includes('nomor cekpos') || c.includes('voucher'));
       const idxStatus = headerCols.findIndex((c) => c === 'status');
 
@@ -64,7 +222,7 @@
         const activeVouchers = [];
         const statusCounts = {};
         for (let i = 1; i < lines.length; i++) {
-          const cols = lines[i].split('|').map((c) => c.replace(/^"|"$/g, '').trim());
+          const cols = lines[i].split('|').map(cleanCell);
           const rawV = (cols[idxVoucher] || '').toUpperCase();
           if (!/^BGU\d{15,20}$/.test(rawV)) continue;
           const st = idxStatus >= 0 ? (cols[idxStatus] || '').toUpperCase() : 'A';
@@ -88,7 +246,7 @@
           return {
             ok: false,
             error: 'FAILED_CSV_REJECTED',
-            message: `File ini berisi data yang SUDAH GAGAL BAYAR (Status G). Pilih file cekpos aktif (Status A)!`,
+            message: 'File ini berisi data yang SUDAH GAGAL BAYAR (Status G). Pilih file cekpos aktif (Status A)!',
             vouchers: [],
             statusCounts
           };
@@ -129,7 +287,6 @@
 
   function extractCsrfFromHtml(html) {
     const str = String(html || '');
-    // Prefer token inside #modal-create-change_status if present
     const modalIdx = str.indexOf('modal-create-change_status');
     const slice = modalIdx >= 0 ? str.slice(modalIdx, modalIdx + 4000) : str;
     const m =
@@ -233,7 +390,7 @@
       return {
         action: 'FATAL_PAUSE',
         code: 'PAYLOAD_TOO_LARGE',
-        message: 'Ukuran file PDF terlalu besar ditolak server (HTTP 413). Gunakan PDF ringan 1 halaman (< 1 MB)!'
+        message: 'Ukuran file PDF terlalu besar ditolak server (HTTP 413).'
       };
     }
     if (httpStatus === 401 || httpStatus === 403 || looksLikeLoginPage(finalUrl, bodyText)) {
@@ -244,7 +401,7 @@
       };
     }
     if (httpStatus === 422) {
-      let msg = `Validasi server ditolak (HTTP 422)`;
+      let msg = 'Validasi server ditolak (HTTP 422)';
       try {
         const j = JSON.parse(bodyText);
         if (j?.errors && typeof j.errors === 'object') {
@@ -266,7 +423,6 @@
       return { action: 'VALIDATION_ERROR', message: alert || `Permintaan ditolak HTTP ${httpStatus}` };
     }
 
-    // 2xx/3xx response — inspect JSON or HTML for embedded Laravel error messages
     const ct = String(contentType || '').toLowerCase();
     if (ct.includes('application/json') || /^\s*\{/.test(String(bodyText || ''))) {
       try {
@@ -294,15 +450,10 @@
     const up = String(voucher || '').trim().toUpperCase();
     if (!up) return false;
     const s = String(html || '').toUpperCase();
-    // Match inside table cell or link to avoid false positives from search input value="..."
     const tdRegex = new RegExp(`<td[^>]*>[\\s\\S]{0,120}${up}[\\s\\S]{0,120}<\\/td>`, 'i');
     return tdRegex.test(s) || s.includes(`${up}_UNPAID`);
   }
 
-  /**
-   * Pure queue claim selector (testable in Node; executed inside navigator.locks in browser).
-   * Picks the first 'pending' item, or reclaims a 'claimed' item whose lease expired.
-   */
   function pickNextClaimable(items, nowMs) {
     let staleFallback = null;
     for (const item of items) {
@@ -328,12 +479,18 @@
       already_gagal: 0,
       skip_paid: 0,
       not_found: 0,
-      error: 0
+      error: 0,
+      perCompanyCount: 0,
+      maritimeTotal: 0,
+      otherTotal: 0
     };
     for (const it of items) {
       if (Object.prototype.hasOwnProperty.call(counts, it.status)) {
         counts[it.status]++;
       }
+      if (it.pdfFile) counts.perCompanyCount++;
+      if (it.remark === 'L') counts.maritimeTotal++;
+      else counts.otherTotal++;
     }
     counts.completed = counts.done + counts.already_gagal + counts.skip_paid + counts.not_found;
     counts.remaining = counts.pending + counts.claimed;
@@ -343,13 +500,31 @@
 
   function buildAuditCsv(items) {
     const escape = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const header = ['No', 'Nomor Cekpos', 'Status Proses', 'Status Server', 'HTTP', 'Percobaan', 'Tab', 'Waktu Update', 'Keterangan'];
+    const header = [
+      'No',
+      'Nomor Cekpos',
+      'Perusahaan',
+      'Kode Alasan',
+      'Alasan Gagal Bayar',
+      'File PDF',
+      'Status Proses',
+      'Status Server',
+      'HTTP',
+      'Percobaan',
+      'Tab',
+      'Waktu Update',
+      'Keterangan'
+    ];
     const lines = [header.map(escape).join(',')];
     items.forEach((it, idx) => {
       lines.push(
         [
           idx + 1,
           it.voucher,
+          it.company || '',
+          it.remark || '',
+          it.alasan || (it.remark ? REMARK_MAP[it.remark] || '' : ''),
+          it.pdfFile || '',
           it.status,
           it.serverStatus || '',
           it.httpStatus || '',
@@ -367,7 +542,10 @@
 
   return {
     REMARK_OPTIONS,
+    REMARK_MAP,
     sanitizeFilename,
+    parseManifestCsv,
+    validateFolderPackage,
     parseVoucherInput,
     extractCsrfFromHtml,
     looksLikeLoginPage,
