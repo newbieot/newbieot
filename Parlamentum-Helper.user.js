@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Parlamentum Helper — Hitung Hasil, Untung, Serangan & Terjemah Chat
 // @namespace    https://posnew.com/tools
-// @version      1.7.0
-// @description  Alat bantu real-time untuk Parlamentum.org (Bahasa Indonesia simpel & jelas): hitung hasil Besi & Senjata T1 dari Minuman Energi (termasuk lembur 12.500+), kalkulator untung Emas & margin + penasihat harga jual berbasis arus kas & anti-latihan putus (Emas, EUC, Minuman Energi) + perencana jadwal latihan & tidur WIB, analisis untung/rugi pegawai pabrik, kalkulator serangan, terjemahan 1-klik baca & tulis artikel pers (Alt+T), serta terjemahan chat & DM (/messages).
+// @version      1.8.0
+// @description  Alat bantu real-time untuk Parlamentum.org (Bahasa Indonesia simpel & jelas): hitung hasil Besi & Senjata T1 dari Minuman Energi (termasuk lembur 12.500+), penasihat harga & arus kas berbasis aset dagangan Pasar Global + kewajiban upgrade pabrik (EXP live) + anti-latihan putus & jadwal tidur WIB, analisis untung/rugi pegawai, kalkulator serangan, terjemahan 1-klik artikel pers (Alt+T), chat & DM (/messages).
 // @author       Ikhsan Radiansyah (PosNew Hub)
 // @match        https://parlamentum.org/*
 // @downloadURL  https://posnew.com/Parlamentum-Helper.user.js
@@ -1439,9 +1439,85 @@
   }
 
   /**
+   * Exact official Parlamentum company upgrade EXP, cost, iron burn, and ETA calculator.
+   * Verified against book.parlamentum.org & live /company:
+   * - expNeed: RAW = round(200 * L^1.5), MFG = round(275 * tierMult * L^1.5)
+   * - goldCost: 15 * (L + 1)
+   * - burnRawUnits: round(18 * L^1.5)
+   * - 1 gross unit produced by any worker/owner = 1 EXP
+   */
+  function calcCompanyUpgradeStatus(opts) {
+    const comp = opts?.company;
+    if (!comp || typeof comp !== 'object') return null;
+    const level = Math.max(1, Math.floor(toNum(comp.level, 1)));
+    const nextLevel = level + 1;
+    const isRaw = isCompanyRaw(comp);
+    const tier = String(comp.tier || 'T1').toUpperCase();
+    const tierMult = TIER_MFG_MULT[tier] ?? 1.0;
+
+    const expCurrent = Math.max(0, toNum(comp.exp, 0));
+    const expNeed = isRaw
+      ? Math.round(200 * Math.pow(level, 1.5))
+      : Math.round(275 * tierMult * Math.pow(level, 1.5));
+    const expRemaining = Math.max(0, expNeed - expCurrent);
+    const expPct = expNeed > 0 ? Math.min(999, (expCurrent / expNeed) * 100) : 0;
+    const isReadyNow = expCurrent >= expNeed;
+
+    const goldCost = 15 * nextLevel;
+    const burnRawUnits = Math.round(18 * Math.pow(level, 1.5));
+    const warehouseStock = Math.max(0, toNum(comp.producedStock, 0));
+    const burnStockShortfall = isRaw ? Math.max(0, burnRawUnits - warehouseStock) : burnRawUnits;
+
+    // 7-day workforce gross production = EXP/day (1 gross unit = 1 EXP)
+    const wf = opts.workforce;
+    const wfUnits = Math.max(0, toNum(wf?.totals?.units, 0));
+    const wfDays = Math.max(1, toNum(wf?.windowDays, 7));
+    const fallbackExpPerDay = Math.max(0, toNum(opts.fallbackExpPerDay, 0));
+    const expPerDay = wfUnits > 0 ? wfUnits / wfDays : fallbackExpPerDay;
+    const expPerHour = expPerDay / 24;
+    const hoursToFull = isReadyNow ? 0 : expPerHour > 0 ? expRemaining / expPerHour : Infinity;
+    const nowMs = toNum(opts.nowMs, Date.now());
+    const etaMs = Number.isFinite(hoursToFull) ? nowMs + hoursToFull * 3600 * 1000 : null;
+
+    let stage = 'EARLY'; // 'READY' | 'IMMINENT' | 'BUILDING' | 'EARLY'
+    if (isReadyNow) stage = 'READY';
+    else if (expPct >= 75 || hoursToFull <= 24) stage = 'IMMINENT';
+    else if (expPct >= 45 || hoursToFull <= 48) stage = 'BUILDING';
+
+    // Gold reserve obligated right now
+    let goldReserveNow = 0;
+    if (stage === 'READY' || stage === 'IMMINENT') goldReserveNow = goldCost;
+    else if (stage === 'BUILDING') goldReserveNow = Math.ceil(goldCost * Math.min(1, expPct / 100));
+
+    return {
+      companyId: comp.id || '',
+      companyName: comp.name || 'Pabrik',
+      isRaw,
+      tier,
+      level,
+      nextLevel,
+      expCurrent,
+      expNeed,
+      expRemaining,
+      expPct,
+      isReadyNow,
+      goldCost,
+      burnRawUnits,
+      warehouseStock,
+      burnStockShortfall,
+      expPerDay,
+      hoursToFull,
+      etaMs,
+      stage,
+      goldReserveNow
+    };
+  }
+
+  /**
    * Computes cashflow-aware & zero-idle-training pricing advice.
-   * Balances: current Gold, local currency (EUC->Gold via FX), Energy Drink runway,
-   * next training gold cost & deadline, and active market listings.
+   * Balances: cash Gold, active Global Market listings (top-of-book vs undercut assets),
+   * local currency (EUC->Gold via FX), Energy Drink runway, next training gold deadline,
+   * and iron factory upgrade obligation when EXP fills.
    */
   function calcCashflowPricingAdvisor(opts) {
     const goldNow = Math.max(0, toNum(opts.goldNow, 0));
@@ -1465,32 +1541,66 @@
     const rawBuyback = Math.max(0, toNum(opts.rawBuyback, 0));
     const exportTaxRate = Math.max(0, Math.min(0.99, toNum(opts.exportTaxRate, 0)));
     const activeListingsGoldAtBest = Math.max(0, toNum(opts.activeListingsGoldAtBest, 0));
-    const activeListingsTotalGold = Math.max(0, toNum(opts.activeListingsTotalGold, 0));
-    const hasUndercutListing = Boolean(opts.hasUndercutListing);
+    const activeListingsUndercutGold = Math.max(0, toNum(opts.activeListingsUndercutGold, 0));
+    const activeListingsTotalGold = Math.max(
+      activeListingsGoldAtBest + activeListingsUndercutGold,
+      toNum(opts.activeListingsTotalGold, 0)
+    );
+    const activeListingsCount = Math.max(0, Math.floor(toNum(opts.activeListingsCount, 0)));
+    const hasUndercutListing = Boolean(opts.hasUndercutListing) || activeListingsUndercutGold > 0.01;
     const mfgUnits24h = Math.max(0, toNum(opts.mfgUnits24h, 0));
     const rawUnits24h = Math.max(0, toNum(opts.rawUnits24h, 0));
 
-    const goldShortfall = Math.max(0, nextTrainCostGold - goldNow);
+    // Iron factory upgrade obligation
+    const includeFactoryUpgrade = opts.includeFactoryUpgrade !== undefined ? Boolean(opts.includeFactoryUpgrade) : true;
+    const rawUpgradeStatus = opts.rawUpgradeStatus || null;
+    const upgradeReserveGold =
+      includeFactoryUpgrade && rawUpgradeStatus ? Math.max(0, toNum(rawUpgradeStatus.goldReserveNow, 0)) : 0;
+    const upgradeFullGold =
+      includeFactoryUpgrade && rawUpgradeStatus ? Math.max(0, toNum(rawUpgradeStatus.goldCost, 0)) : 0;
+    const upgradeIsReady = Boolean(includeFactoryUpgrade && rawUpgradeStatus && rawUpgradeStatus.isReadyNow);
+
+    // Total obligations vs Cash vs Liquid Assets (Cash + Best-Ask Global Market Listings)
+    const totalRequiredGold = nextTrainCostGold + upgradeReserveGold;
+    const trainShortfall = Math.max(0, nextTrainCostGold - goldNow);
+    const trainShortfallCeil = trainShortfall > 0 ? Math.ceil(trainShortfall) : 0;
+    const goldShortfall = Math.max(0, totalRequiredGold - goldNow);
     const goldShortfallCeil = goldShortfall > 0 ? Math.ceil(goldShortfall) : 0;
-    const safeEdSpendGold = Math.max(0, goldNow - nextTrainCostGold);
+
+    const totalLiquidAssetsGold = goldNow + activeListingsGoldAtBest;
+    const totalAllAssetsGold = goldNow + activeListingsTotalGold + localGoldEq;
+    const listingsCoverTrain = totalLiquidAssetsGold >= nextTrainCostGold;
+    const listingsCoverAllObligations = totalLiquidAssetsGold >= totalRequiredGold;
+    const assetGapAfterBestListings = Math.max(0, totalRequiredGold - totalLiquidAssetsGold);
+    const assetGapAfterBestListingsCeil = assetGapAfterBestListings > 0 ? Math.ceil(assetGapAfterBestListings) : 0;
+
+    // Safe Energy Drink spending: cash now vs projected after best-ask listings sell
+    const safeEdSpendGold = Math.max(0, goldNow - totalRequiredGold);
     const safeEdSpendGoldFloor = Math.floor(safeEdSpendGold);
     const safeEdBuyCount = Math.floor(safeEdSpendGoldFloor / edCostGold);
+    const projectedEdSpendGold = Math.max(0, totalLiquidAssetsGold - totalRequiredGold);
+    const projectedEdSpendGoldFloor = Math.floor(projectedEdSpendGold);
+    const projectedEdBuyCount = Math.floor(projectedEdSpendGoldFloor / edCostGold);
+
     const drinksRunwayDays = energyDrinks / threshold;
     const hoursLeft = isTrainingActive ? secToTrainingEnd / 3600 : 0;
 
-    // EUC needed on FX to cover exact shortfall (if user wants instant backup)
-    const eucNeededForShortfall = fxBuyGoldRate > 0 ? Math.ceil(goldShortfall * fxBuyGoldRate) : 0;
-    const canCoverWithEuc = localGoldEq >= goldShortfall && goldShortfall > 0;
+    // EUC needed on FX to cover training shortfall (instant emergency backup)
+    const urgentNeedGold = trainShortfall > 0 ? trainShortfall : goldShortfall;
+    const eucNeededForShortfall = fxBuyGoldRate > 0 ? Math.ceil(urgentNeedGold * fxBuyGoldRate) : 0;
+    const canCoverWithEuc = localGoldEq >= urgentNeedGold && urgentNeedGold > 0;
 
-    // Determine urgency mode
-    let mode = 'MAX_PROFIT'; // 'URGENT' | 'PREPARE' | 'RESTOCK_ED' | 'MAX_PROFIT'
-    if (goldShortfall > 0 && (!isTrainingActive || hoursLeft <= 1.5)) {
+    // Determine mode across 5 priorities: URGENT (train) -> PREPARE (train) -> UPGRADE_DUE (factory) -> RESTOCK_ED -> MAX_PROFIT
+    let mode = 'MAX_PROFIT';
+    if (trainShortfall > 0 && (!isTrainingActive || hoursLeft <= 1.5)) {
       mode = 'URGENT';
-    } else if (goldShortfall > 0) {
+    } else if (trainShortfall > 0) {
       mode = 'PREPARE';
+    } else if (goldShortfall > 0 && upgradeReserveGold > 0) {
+      mode = 'UPGRADE_DUE';
     } else if (energyDrinks < Math.max(2500, remainToThreshold)) {
       mode = 'RESTOCK_ED';
-    } else if (goldNow < nextTrainCostGold + secondTrainCostGold * 0.5 && drinksRunwayDays < 0.7) {
+    } else if (goldNow < totalRequiredGold + secondTrainCostGold * 0.5 && drinksRunwayDays < 0.7) {
       mode = 'RESTOCK_ED';
     } else {
       mode = 'MAX_PROFIT';
@@ -1520,7 +1630,21 @@
     } else if (mode === 'PREPARE') {
       advisedMfgPrice = mfgBestAsk >= mfgRec.breakEven ? roundCent(mfgBestAsk) : mfgRec.breakEven;
       advisedRawPrice = rawBestAsk >= rawRec.breakEven ? roundCent(rawBestAsk) : rawRec.breakEven;
-      pricingStyle = 'Ikuti Termurah Pasar (Antre Depan)';
+      pricingStyle = listingsCoverAllObligations
+        ? 'Pantau Dagangan Aktif (Sudah Cukup!)'
+        : 'Ikuti Termurah Pasar (Antre Depan)';
+    } else if (mode === 'UPGRADE_DUE') {
+      if (upgradeIsReady && !listingsCoverAllObligations) {
+        advisedMfgPrice = fastMfgPrice;
+        advisedRawPrice = fastRawPrice;
+        pricingStyle = 'Cair Cepat (Upgrade Pabrik Siap!)';
+      } else {
+        advisedMfgPrice = mfgBestAsk >= mfgRec.breakEven ? roundCent(mfgBestAsk) : mfgRec.breakEven;
+        advisedRawPrice = rawBestAsk >= rawRec.breakEven ? roundCent(rawBestAsk) : rawRec.breakEven;
+        pricingStyle = listingsCoverAllObligations
+          ? 'Tunggu Dagangan Cair (Dana Upgrade Aman)'
+          : 'Kumpul Dana Upgrade Pabrik';
+      }
     } else if (mode === 'RESTOCK_ED') {
       advisedMfgPrice = mfgBestAsk >= mfgRec.breakEven ? roundCent(mfgBestAsk) : mfgRec.recommended;
       advisedRawPrice = rawBestAsk >= rawRec.breakEven ? roundCent(rawBestAsk) : rawRec.recommended;
@@ -1531,21 +1655,28 @@
       pricingStyle = 'Santai Kejar Margin Maksimal';
     }
 
-    // How many units need to sell to cover shortfall + margin at advised prices
+    // Units needed to cover cash shortfall (total & train-only) + extra new listings needed beyond current best-ask listings
     const netPerMfg = advisedMfgPrice * taxDiv;
     const netPerRaw = advisedRawPrice * taxDiv;
     const advisedMfgMarginPct =
       mfgHppPerUnit > 0 && netPerMfg > 0 ? calcMarginPct(netPerMfg - mfgHppPerUnit, netPerMfg) : 0;
     const advisedRawMarginPct =
       rawHppPerUnit > 0 && netPerRaw > 0 ? calcMarginPct(netPerRaw - rawHppPerUnit, netPerRaw) : 0;
+
     const mfgUnitsNeeded = goldShortfall > 0 && netPerMfg > 0 ? Math.ceil(goldShortfall / netPerMfg) : 0;
     const rawUnitsNeeded = goldShortfall > 0 && netPerRaw > 0 ? Math.ceil(goldShortfall / netPerRaw) : 0;
+    const trainMfgUnitsNeeded = trainShortfall > 0 && netPerMfg > 0 ? Math.ceil(trainShortfall / netPerMfg) : 0;
+    const trainRawUnitsNeeded = trainShortfall > 0 && netPerRaw > 0 ? Math.ceil(trainShortfall / netPerRaw) : 0;
+    const extraMfgToList = assetGapAfterBestListings > 0 && netPerMfg > 0 ? Math.ceil(assetGapAfterBestListings / netPerMfg) : 0;
+    const extraRawToList = assetGapAfterBestListings > 0 && netPerRaw > 0 ? Math.ceil(assetGapAfterBestListings / netPerRaw) : 0;
     const rawBuybackUnitsNeeded = goldShortfall > 0 && rawBuyback > 0 ? Math.ceil(goldShortfall / rawBuyback) : 0;
 
     // Estimate market absorption speed (minutes to sell needed units at 24h market pace)
     const mfgPerHour = mfgUnits24h / 24;
     const rawPerHour = rawUnits24h / 24;
     const estMfgSellMinutes = mfgUnitsNeeded > 0 && mfgPerHour > 0 ? Math.ceil((mfgUnitsNeeded / mfgPerHour) * 60) : 0;
+    const estTrainMfgSellMinutes =
+      trainMfgUnitsNeeded > 0 && mfgPerHour > 0 ? Math.ceil((trainMfgUnitsNeeded / mfgPerHour) * 60) : 0;
     const estRawSellMinutes = rawUnitsNeeded > 0 && rawPerHour > 0 ? Math.ceil((rawUnitsNeeded / rawPerHour) * 60) : 0;
 
     return {
@@ -1560,16 +1691,35 @@
       isTrainingActive,
       hoursLeft,
       nextTrainCostGold,
+      upgradeReserveGold,
+      upgradeFullGold,
+      upgradeIsReady,
+      includeFactoryUpgrade,
+      rawUpgradeStatus,
+      totalRequiredGold,
+      trainShortfall,
+      trainShortfallCeil,
       goldShortfall,
       goldShortfallCeil,
+      activeListingsGoldAtBest,
+      activeListingsUndercutGold,
+      activeListingsTotalGold,
+      activeListingsCount,
+      hasUndercutListing,
+      totalLiquidAssetsGold,
+      totalAllAssetsGold,
+      listingsCoverTrain,
+      listingsCoverAllObligations,
+      assetGapAfterBestListings,
+      assetGapAfterBestListingsCeil,
       safeEdSpendGold,
       safeEdSpendGoldFloor,
       safeEdBuyCount,
+      projectedEdSpendGold,
+      projectedEdSpendGoldFloor,
+      projectedEdBuyCount,
       eucNeededForShortfall,
       canCoverWithEuc,
-      activeListingsGoldAtBest,
-      activeListingsTotalGold,
-      hasUndercutListing,
       advisedMfgPrice,
       advisedRawPrice,
       advisedMfgMarginPct,
@@ -1578,8 +1728,13 @@
       fastRawPrice,
       mfgUnitsNeeded,
       rawUnitsNeeded,
+      trainMfgUnitsNeeded,
+      trainRawUnitsNeeded,
+      extraMfgToList,
+      extraRawToList,
       rawBuybackUnitsNeeded,
       estMfgSellMinutes,
+      estTrainMfgSellMinutes,
       estRawSellMinutes
     };
   }
@@ -1904,6 +2059,7 @@
     parseLocalMarketAndFx,
     calcWorkforceAnalysis,
     extractLocalCurrencyFromMe,
+    calcCompanyUpgradeStatus,
     calcCashflowPricingAdvisor,
     parseClockMinutes,
     calcTrainingDurationSec,
@@ -1923,7 +2079,7 @@
   pageWin.__PARLAMENTUM_HELPER_LOADED__ = true;
 
   const Core = (typeof globalThis !== 'undefined' && globalThis.ParlamentumHelperCore) || window.ParlamentumHelperCore;
-  const VERSION = '1.7.0';
+  const VERSION = '1.8.0';
   const STORAGE_KEY = 'parlamentum_helper_prefs_v1';
   const HEADERS_KEY = 'parlamentum_helper_auth_hdrs_v2';
   const TR_CACHE_KEY = 'parlamentum_helper_tr_cache_v1';
@@ -2240,6 +2396,7 @@
     targetEdu: Core.toNum(prefs.targetEdu, 190),
     allowNightEdu: prefs.allowNightEdu !== undefined ? Boolean(prefs.allowNightEdu) : true,
     trainDayFocus: prefs.trainDayFocus || 'auto', // 'auto' | 'strength_first' | 'economy_first' | 'anti_idle'
+    includeFactoryUpgrade: prefs.includeFactoryUpgrade !== undefined ? Boolean(prefs.includeFactoryUpgrade) : true,
     domScrapedDrinks: Core.toNum(prefs.lastKnownDrinks, null),
     domScrapedLocalBalance: Core.toNum(prefs.lastKnownLocalBalance, null),
     endpointStatus: {},
@@ -2255,8 +2412,8 @@
     combatCustomEnergy: Core.toNum(prefs.combatCustomEnergy, 300),
     combatWhatIfStr: 0,
     combatWhatIfLv: 0,
-    upgradeRawGold: Core.toNum(prefs.upgradeRawGold, 1155),
-    upgradeRawBurn: Core.toNum(prefs.upgradeRawBurn, 11926),
+    upgradeRawGold: prefs.upgradeRawGold !== undefined ? Core.toNum(prefs.upgradeRawGold, null) : null,
+    upgradeRawBurn: prefs.upgradeRawBurn !== undefined ? Core.toNum(prefs.upgradeRawBurn, null) : null,
     upgradeMfgGold: Core.toNum(prefs.upgradeMfgGold, 285),
     upgradeMfgBurn: Core.toNum(prefs.upgradeMfgBurn, 1375),
 
@@ -4529,12 +4686,29 @@
     const mfgCraftableNow = Math.floor(mfgRawStock / rawReq.unitsPerOutput);
     const mfgRawNeededPerShift = simMfgOneShift.netUnits * rawReq.unitsPerOutput;
 
+    // Live Iron Factory EXP, exact official upgrade cost & burn, and ETA to 100% EXP
+    const rawWorkforce = rawCompany?.id ? state.workforceByCompanyId[rawCompany.id] : null;
+    const rawUpgradeStatus = Core.calcCompanyUpgradeStatus({
+      company: rawCompany,
+      workforce: rawWorkforce,
+      fallbackExpPerDay: simFullFreshCap.grossUnits || 0,
+      nowMs: Date.now()
+    });
+    const effUpgradeRawGold =
+      state.upgradeRawGold !== null && state.upgradeRawGold > 0
+        ? state.upgradeRawGold
+        : rawUpgradeStatus?.goldCost || 1155;
+    const effUpgradeRawBurn =
+      state.upgradeRawBurn !== null && state.upgradeRawBurn > 0
+        ? state.upgradeRawBurn
+        : rawUpgradeStatus?.burnRawUnits || 11926;
+
     const rawUpgrade = Core.calcUpgradeImpact({
       rateObj: rawRate,
       dailyEnergy: threshold,
       unitNetSellGold: econ.raw.netSellPrice,
-      upgradeCostGold: state.upgradeRawGold,
-      upgradeBurnRaw: state.upgradeRawBurn,
+      upgradeCostGold: effUpgradeRawGold,
+      upgradeBurnRaw: effUpgradeRawBurn,
       rawOpportunityPrice: rawPriceGold,
       economySkill,
       education,
@@ -4642,11 +4816,12 @@
     const apiLocalBal = Core.extractLocalCurrencyFromMe(me, curCode);
     const localBalance = apiLocalBal !== null ? apiLocalBal : Core.toNum(state.domScrapedLocalBalance, 0);
 
-    // Active global market listings evaluation for cashflow advisor
+    // Active global market listings evaluation (top-of-book liquid assets vs stuck undercut assets)
     const myActiveListings = state.globalMarketMine.filter(
       (o) => !o.cancelledAt && !o.expiredAt && !o.expired && Core.toNum(o.remaining ?? o.quantity, 0) > 0
     );
     let activeListingsGoldAtBest = 0;
+    let activeListingsUndercutGold = 0;
     let activeListingsTotalGold = 0;
     let hasUndercutListing = false;
     for (const o of myActiveListings) {
@@ -4656,8 +4831,12 @@
       const best = state.globalBook[key]?.bestAsk || 0;
       const netVal = Core.calcGlobalSellProceeds(qty, price, effectiveExportTaxRate).netGold;
       activeListingsTotalGold += netVal;
-      if (best > 0 && price <= best + 0.0001) activeListingsGoldAtBest += netVal;
-      else if (best > 0 && price > best + 0.0001) hasUndercutListing = true;
+      if (best <= 0 || price <= best + 0.0001) {
+        activeListingsGoldAtBest += netVal;
+      } else {
+        activeListingsUndercutGold += netVal;
+        hasUndercutListing = true;
+      }
     }
 
     const secToTrainingEnd = activeTraining ? Math.max(0, Math.floor((activeTraining.endsAtMs - Date.now()) / 1000)) : 0;
@@ -4682,8 +4861,12 @@
       rawBuyback: rawBuyback.pricePerUnitGold,
       exportTaxRate: effectiveExportTaxRate,
       activeListingsGoldAtBest,
+      activeListingsUndercutGold,
       activeListingsTotalGold,
+      activeListingsCount: myActiveListings.length,
       hasUndercutListing,
+      includeFactoryUpgrade: state.includeFactoryUpgrade,
+      rawUpgradeStatus,
       mfgUnits24h: mfgBook.units24h,
       rawUnits24h: rawBook.units24h
     });
@@ -4746,6 +4929,9 @@
         mfgRawNeededPerShift
       },
       rawUpgrade,
+      rawUpgradeStatus,
+      effUpgradeRawGold,
+      effUpgradeRawBurn,
       taxes: {
         stateName: userRegion?.state?.name || rawRegion?.state?.name || 'Negara',
         currencyCode: userRegion?.state?.currencyCode || 'EUC',
@@ -5185,12 +5371,16 @@
     const prodTrClock = s.activeTraining ? formatWibClock(s.activeTraining.endsAtMs) : 'SEKARANG';
     const nextStep = s.trainingPlan?.bestPlan?.firstStep;
     const prodCashBanner =
-      prodAdv && prodAdv.goldShortfall > 0
-        ? `<div class="callout ${prodAdv.mode === 'URGENT' ? 'bad' : ''}" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;">
+      prodAdv && (prodAdv.goldShortfall > 0 || prodAdv.upgradeIsReady)
+        ? `<div class="callout ${prodAdv.mode === 'URGENT' || prodAdv.upgradeIsReady ? 'bad' : ''}" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;">
             <span style="font-size:11.5px;line-height:1.35;">${
               prodAdv.mode === 'URGENT'
-                ? `🚨 <strong>${nextStep ? `${esc(nextStep.label)} Lv ${nextStep.targetLv}` : 'Latihan'} butuh +${fmtInt(prodAdv.goldShortfallCeil)} Emas</strong> (${esc(prodTrClock)}) — tahan beli Minuman!`
-                : `⚡ <strong>${esc(prodTrClock)} → ${nextStep ? `${esc(nextStep.label)} Lv ${nextStep.targetLv}` : 'Latihan'}</strong> (kurang ${fmtInt(prodAdv.goldShortfallCeil)} Emas · batas beli minuman 0)`
+                ? `🚨 <strong>${nextStep ? `${esc(nextStep.label)} Lv ${nextStep.targetLv}` : 'Latihan'} butuh +${fmtInt(prodAdv.trainShortfallCeil)} Emas</strong> (${esc(prodTrClock)}) — tahan beli Minuman!`
+                : prodAdv.upgradeIsReady
+                ? `🏭 <strong>EXP Pabrik Besi 100% SIAP UPGRADE</strong> (${fmtInt(prodAdv.upgradeFullGold)} Emas + ${fmtInt(prodAdv.rawUpgradeStatus?.burnRawUnits || 0)} Besi)!`
+                : prodAdv.listingsCoverAllObligations
+                ? `✅ <strong>Dagangan aktif (${fmtInt(prodAdv.activeListingsGoldAtBest)} Emas)</strong> sudah cukup tutup ${prodAdv.upgradeReserveGold > 0 ? 'Latihan + Upgrade Pabrik' : 'Latihan'} (${fmtInt(prodAdv.totalRequiredGold)} Emas) — tahan beli Minuman tunai dulu.`
+                : `⚡ <strong>Siapkan ${fmtInt(prodAdv.totalRequiredGold)} Emas</strong> (${prodAdv.upgradeReserveGold > 0 ? `Latihan + Upgrade Pabrik` : `${esc(prodTrClock)}`}) — batas beli minuman tunai 0.`
             }</span>
             <button type="button" class="chip" data-jump-tab="profit" style="flex:0 0 auto;">Saran &amp; Jadwal</button>
           </div>`
@@ -5491,56 +5681,141 @@
     );
 
     const uRaw = s.rawUpgrade;
+    const upSt = s.rawUpgradeStatus;
     const adv = s.advisor;
     const nextTr = s.nextTrainChoice;
     const trEndClock = s.activeTraining ? formatWibClock(s.activeTraining.endsAtMs) : 'SEKARANG (belum latihan!)';
 
+    const fmtEtaHours = (h) => {
+      if (!Number.isFinite(h)) return '—';
+      if (h <= 0) return 'SIAP SEKARANG';
+      if (h < 24) return `~${Math.max(1, Math.round(h))} jam lagi`;
+      return `~${fmtDec(h / 24, 1)} hari lagi`;
+    };
+
+    const ironLockNote =
+      upSt && state.includeFactoryUpgrade && (upSt.stage === 'READY' || upSt.stage === 'IMMINENT' || upSt.stage === 'BUILDING')
+        ? upSt.burnStockShortfall > 0
+          ? `<br>• <strong>Bahan bakar upgrade Lv ${upSt.nextLevel}:</strong> sisakan <strong>${fmtInt(upSt.burnRawUnits)} ${esc(rawItemName)}</strong> di gudang pabrik (sekarang ada ${fmtInt(upSt.warehouseStock)}, kurang <strong class="neg">${fmtInt(upSt.burnStockShortfall)}</strong> — jangan jual/rakit habis!).`
+          : `<br>• <strong>Bahan bakar upgrade Lv ${upSt.nextLevel}:</strong> gudang punya <strong>${fmtInt(upSt.warehouseStock)} ${esc(rawItemName)}</strong> (✓ cukup untuk bakar ${fmtInt(upSt.burnRawUnits)}, jangan dijual/dirakit sampai di bawah ${fmtInt(upSt.burnRawUnits)}!).`
+        : '';
+
+    const undercutWarn =
+      adv.activeListingsUndercutGold > 0.5
+        ? `<br>• <strong>⚠️ Dagangan nyangkut:</strong> ada <strong>${fmtInt(adv.activeListingsUndercutGold)} Emas</strong> jualanmu di Pasar Global yang <em>kalah harga</em> — turunkan ke <strong>${fmtEmas(adv.advisedMfgPrice)}</strong> / <strong>${fmtEmas(adv.advisedRawPrice)}</strong> biar cair.`
+        : '';
+
+    const obligationBreakdown =
+      adv.upgradeReserveGold > 0
+        ? `Latihan ${fmtInt(adv.nextTrainCostGold)} + Upgrade Pabrik ${fmtInt(adv.upgradeReserveGold)}`
+        : `Latihan ${esc(nextTr.label)} ${nextTr.nextLv}`;
+
     let advCls = 'ok';
-    let advTitle = '💎 Kas Sehat — Bebas Kejar Margin Maksimal';
+    let advTitle = '💎 Kas & Aset Sangat Sehat — Bebas Kejar Margin Maksimal';
     let advBody = '';
     if (adv.mode === 'URGENT') {
       advCls = 'bad';
       advTitle = adv.isTrainingActive
-        ? `🚨 DARURAT: Latihan selesai ${trEndClock}, Emas kurang ${fmtInt(adv.goldShortfallCeil)} Emas!`
-        : `🚨 DARURAT: Kamu sedang TIDAK latihan! Emas kurang ${fmtInt(adv.goldShortfallCeil)} Emas!`;
-      advBody = `<strong>Prioritas: cairkan Emas SEKARANG agar latihan tidak putus!</strong><br>
-        • Jual cepat <strong>${fmtInt(adv.mfgUnitsNeeded)} ${esc(mfgItemName)}</strong> di <strong>${fmtEmas(adv.advisedMfgPrice)}</strong> (margin ${fmtDec(adv.advisedMfgMarginPct, 1)}%) atau <strong>${fmtInt(adv.rawUnitsNeeded)} ${esc(rawItemName)}</strong> @ <strong>${fmtEmas(adv.advisedRawPrice)}</strong>.<br>
+        ? `🚨 DARURAT: Latihan selesai ${trEndClock}, Emas tunai kurang ${fmtInt(adv.trainShortfallCeil)} Emas!`
+        : `🚨 DARURAT: Kamu sedang TIDAK latihan! Emas tunai kurang ${fmtInt(adv.trainShortfallCeil)} Emas!`;
+      advBody = `<strong>Prioritas #1: cairkan ${fmtInt(adv.trainShortfallCeil)} Emas SEKARANG agar latihan tidak putus!</strong><br>
+        ${
+          adv.activeListingsGoldAtBest >= adv.trainShortfall
+            ? `• Dagangan termurahmu (${fmtInt(adv.activeListingsGoldAtBest)} Emas) sudah cukup, tapi waktunya mepet — potong −0,01 ke <strong>${fmtEmas(adv.advisedMfgPrice)}</strong> (${fmtInt(adv.trainMfgUnitsNeeded)} ${esc(mfgItemName)}, margin ${fmtDec(adv.advisedMfgMarginPct, 1)}%) biar cair instan.<br>`
+            : `• Jual cepat <strong>${fmtInt(adv.trainMfgUnitsNeeded)} ${esc(mfgItemName)}</strong> di <strong>${fmtEmas(adv.advisedMfgPrice)}</strong> (margin ${fmtDec(adv.advisedMfgMarginPct, 1)}%) atau <strong>${fmtInt(adv.trainRawUnitsNeeded)} ${esc(rawItemName)}</strong> @ <strong>${fmtEmas(adv.advisedRawPrice)}</strong>.<br>`
+        }
         ${
           adv.canCoverWithEuc
-            ? `• <strong>Opsi tercepat (instan):</strong> tukar <strong>${fmtInt(adv.eucNeededForShortfall)} ${esc(tx.currencyCode)}</strong> di Valas (saldomu ${fmtInt(adv.localBalance)} ${esc(tx.currencyCode)} ≈ ${fmtEmas(adv.localGoldEq, 0)}).<br>`
+            ? `• <strong>Opsi tercepat (instan):</strong> tukar <strong>${fmtInt(adv.eucNeededForShortfall)} ${esc(tx.currencyCode)}</strong> di Valas (saldomu ${fmtInt(adv.localBalance)} ${esc(tx.currencyCode)} ≈ ${fmtInt(adv.localGoldEq)} Emas).<br>`
             : ''
         }
-        • Jangan beli Minuman Energi dulu (stokmu ${fmtInt(adv.energyDrinks)} kaleng).`;
+        • Belanja Minuman Energi: <strong>0 Emas</strong> dulu.${undercutWarn}${ironLockNote}`;
     } else if (adv.mode === 'PREPARE') {
-      advCls = 'warn';
-      advTitle = `⚡ Siapkan ${fmtInt(adv.goldShortfallCeil)} Emas sebelum ${trEndClock} (Anti-Latihan Putus)`;
-      const listingNote =
-        adv.activeListingsGoldAtBest >= adv.goldShortfall
-          ? `✅ Jualan aktifmu di harga termurah sudah cukup (${fmtEmas(adv.activeListingsGoldAtBest, 0)}) — tinggal tunggu laku <strong>${fmtInt(adv.mfgUnitsNeeded)} ${esc(mfgItemName)}</strong>${adv.estMfgSellMinutes > 0 ? ` (~${adv.estMfgSellMinutes} mnt di laju pasar)` : ''}. Pantau jangan sampai kalah harga!`
-          : adv.hasUndercutListing
-          ? `⚠️ Ada jualanmu yang kalah harga pasar! Turunkan ke <strong>${fmtEmas(adv.advisedMfgPrice)}</strong> (${esc(mfgItemName)}) / <strong>${fmtEmas(adv.advisedRawPrice)}</strong> (${esc(rawItemName)}) agar cepat laku sebelum ${trEndClock}.`
-          : `Pasang jualan di harga termurah pasar: <strong>${fmtEmas(adv.advisedMfgPrice)}</strong> (min. <strong>${fmtInt(adv.mfgUnitsNeeded)} ${esc(mfgItemName)}</strong>) atau <strong>${fmtEmas(adv.advisedRawPrice)}</strong> (${fmtInt(adv.rawUnitsNeeded)} ${esc(rawItemName)}).`;
+      advCls = adv.listingsCoverAllObligations ? 'info' : 'warn';
+      advTitle = adv.listingsCoverAllObligations
+        ? `✅ Dagangan Aktif (${fmtInt(adv.activeListingsGoldAtBest)} Emas) Cukup Tutup ${adv.upgradeReserveGold > 0 ? 'Latihan + Upgrade Pabrik!' : 'Latihan!'}`
+        : `⚡ Siapkan ${fmtInt(adv.goldShortfallCeil)} Emas (${adv.upgradeReserveGold > 0 ? 'Latihan + Upgrade Pabrik' : `sebelum ${trEndClock}`})`;
+      const listingNote = adv.listingsCoverAllObligations
+        ? `<strong>Tidak perlu banting harga &amp; tidak perlu pasang jualan baru!</strong> Total aset likuidmu (<strong>${fmtInt(adv.totalLiquidAssetsGold)} Emas</strong> = tunai ${fmtInt(adv.goldNow)} + dagangan termurah ${fmtInt(adv.activeListingsGoldAtBest)}) sudah menutup seluruh kewajiban (<strong>${fmtInt(adv.totalRequiredGold)} Emas</strong>: ${obligationBreakdown}). Cukup pantau dagangan jangan sampai kalah harga — butuh laku <strong>${fmtInt(adv.trainMfgUnitsNeeded)} ${esc(mfgItemName)}</strong>${adv.estTrainMfgSellMinutes > 0 ? ` (~${adv.estTrainMfgSellMinutes} mnt)` : ''} untuk latihan jam ${trEndClock}${adv.upgradeReserveGold > 0 ? `, dan total <strong>${fmtInt(adv.mfgUnitsNeeded)} ${esc(mfgItemName)}</strong> agar dana upgrade pabrik Lv ${upSt?.nextLevel || ''} juga langsung lunas` : ''}!`
+        : adv.listingsCoverTrain
+        ? `✅ Dagangan termurahmu (${fmtInt(adv.activeListingsGoldAtBest)} Emas) sudah aman menutup latihan jam ${trEndClock} (${fmtInt(adv.nextTrainCostGold)} Emas), tapi untuk sekalian menutup <strong>Upgrade Pabrik (${fmtInt(adv.upgradeReserveGold)} Emas)</strong> masih perlu tambah jualan senilai <strong>${fmtInt(adv.assetGapAfterBestListingsCeil)} Emas</strong> (~<strong>${fmtInt(adv.extraMfgToList)} ${esc(mfgItemName)}</strong> @ <strong>${fmtEmas(adv.advisedMfgPrice)}</strong>).`
+        : `Pasang jualan di harga termurah pasar: <strong>${fmtEmas(adv.advisedMfgPrice)}</strong> (tambahan <strong>${fmtInt(adv.extraMfgToList)} ${esc(mfgItemName)}</strong>) atau <strong>${fmtEmas(adv.advisedRawPrice)}</strong> (${fmtInt(adv.extraRawToList)} ${esc(rawItemName)}) untuk menutup total kewajiban ${fmtInt(adv.totalRequiredGold)} Emas.`;
       advBody = `${listingNote}<br>
-        • <strong>Batas belanja Minuman Energi sekarang:</strong> <strong>0 Emas</strong> (stok ${fmtInt(adv.energyDrinks)} kaleng = ${fmtDec(adv.drinksRunwayDays, 1)} hari kerja, tahan beli sampai Emas latihan aman!).
-        ${adv.canCoverWithEuc ? `<br>• <strong>Ban serep aman:</strong> kamu punya <strong>${fmtInt(adv.localBalance)} ${esc(tx.currencyCode)}</strong> (≈ ${fmtEmas(adv.localGoldEq, 0)} di Valas) kalau mepet jam ${trEndClock}.` : ''}`;
+        • <strong>Belanja Minuman Energi tunai sekarang:</strong> <strong>0 Emas</strong> (stok ${fmtInt(adv.energyDrinks)} kaleng = ${fmtDec(adv.drinksRunwayDays, 1)} hari).${
+          adv.projectedEdSpendGoldFloor > 0
+            ? ` <em>Setelah dagangan aktif laku &amp; kewajiban terbayar, sisa aman untuk Minuman Energi ≈ <strong class="pos">${fmtInt(adv.projectedEdSpendGoldFloor)} Emas</strong> (${fmtInt(adv.projectedEdBuyCount)} kaleng).</em>`
+            : ''
+        }${
+          adv.canCoverWithEuc
+            ? `<br>• <strong>Ban serep Valas:</strong> ${fmtInt(adv.localBalance)} ${esc(tx.currencyCode)} (≈ ${fmtInt(adv.localGoldEq)} Emas) kalau mepet jam ${trEndClock}.`
+            : ''
+        }${undercutWarn}${ironLockNote}`;
+    } else if (adv.mode === 'UPGRADE_DUE') {
+      advCls = adv.upgradeIsReady ? 'bad' : adv.listingsCoverAllObligations ? 'info' : 'warn';
+      advTitle = adv.upgradeIsReady
+        ? `🏭 EXP Pabrik Besi 100% SIAP UPGRADE — Kurang ${fmtInt(adv.goldShortfallCeil)} Emas Tunai!`
+        : `🏭 Tabung Dana Upgrade Pabrik Lv ${upSt?.nextLevel || ''} — Kurang ${fmtInt(adv.goldShortfallCeil)} Emas Tunai`;
+      const upListingNote = adv.listingsCoverAllObligations
+        ? `Dana latihan (${fmtInt(adv.nextTrainCostGold)} Emas) sudah aman tunai, dan <strong>dagangan termurahmu (${fmtInt(adv.activeListingsGoldAtBest)} Emas) sudah cukup</strong> menutup kewajiban upgrade pabrik (${fmtInt(adv.upgradeReserveGold)} Emas)! Tidak perlu jual baru — tunggu cair ${fmtInt(adv.mfgUnitsNeeded)} ${esc(mfgItemName)} lagi${adv.estMfgSellMinutes > 0 ? ` (~${adv.estMfgSellMinutes} mnt di laju pasar)` : ''}.`
+        : `Dana latihan (${fmtInt(adv.nextTrainCostGold)} Emas) sudah aman tunai. Masih perlu pasang jualan tambahan <strong>${fmtInt(adv.extraMfgToList)} ${esc(mfgItemName)}</strong> @ <strong>${fmtEmas(adv.advisedMfgPrice)}</strong> (atau <strong>${fmtInt(adv.extraRawToList)} ${esc(rawItemName)}</strong> @ <strong>${fmtEmas(adv.advisedRawPrice)}</strong>) untuk menutup kekurangan <strong>${fmtInt(adv.assetGapAfterBestListingsCeil)} Emas</strong>.`;
+      advBody = `${upListingNote}<br>
+        • <strong>Belanja Minuman Energi tunai sekarang:</strong> <strong>0 Emas</strong> (kunci dana untuk upgrade pabrik Lv ${upSt?.nextLevel || ''}!${
+          adv.projectedEdSpendGoldFloor > 0
+            ? ` Sisa proyeksi setelah dagangan laku: <strong class="pos">+${fmtInt(adv.projectedEdSpendGoldFloor)} Emas</strong> / ${fmtInt(adv.projectedEdBuyCount)} kaleng.`
+            : ''
+        })${undercutWarn}${ironLockNote}`;
     } else if (adv.mode === 'RESTOCK_ED') {
       advCls = 'info';
-      advTitle = `🛡️ Dana Latihan Aman — Fokus Isi Stok Minuman Energi`;
-      advBody = `Emas latihan berikutnya (${fmtInt(adv.nextTrainCostGold)} Emas) sudah aman di dompet, tapi stok Minuman Energi tinggal <strong>${fmtInt(adv.energyDrinks)} kaleng</strong>.<br>
+      advTitle = `🛡️ Dana ${adv.upgradeReserveGold > 0 ? 'Latihan & Upgrade Pabrik' : 'Latihan'} Aman — Isi Stok Minuman Energi`;
+      advBody = `Semua kewajiban tunai (<strong>${fmtInt(adv.totalRequiredGold)} Emas</strong>: ${obligationBreakdown}) sudah aman di dompet, tapi stok Minuman Energi tinggal <strong>${fmtInt(adv.energyDrinks)} kaleng</strong>.<br>
         • Jual di harga termurah pasar (<strong>${fmtEmas(adv.advisedMfgPrice)}</strong> / <strong>${fmtEmas(adv.advisedRawPrice)}</strong>) supaya cepat cair.<br>
-        • <strong>Batas aman belanja Minuman Energi sekarang:</strong> maksimal <strong>${fmtInt(adv.safeEdSpendGoldFloor)} Emas</strong> (${fmtInt(adv.safeEdBuyCount)} kaleng) agar dana latihan <strong>${fmtInt(adv.nextTrainCostGold)} Emas</strong> tetap terkunci aman.`;
+        • <strong>Batas aman belanja Minuman Energi tunai:</strong> maks <strong>${fmtInt(adv.safeEdSpendGoldFloor)} Emas</strong> (${fmtInt(adv.safeEdBuyCount)} kaleng)${
+          adv.activeListingsGoldAtBest > 10
+            ? ` · proyeksi +dagangan aktif: <strong>${fmtInt(adv.projectedEdSpendGoldFloor)} Emas</strong>`
+            : ''
+        }.${undercutWarn}${ironLockNote}`;
     } else {
       advCls = 'ok';
       advTitle = `💎 Arus Kas Sangat Sehat — Santai Kejar Margin Maksimal`;
-      advBody = `Emas (${fmtInt(adv.goldNow)} Emas) cukup untuk latihan berikutnya (${fmtInt(adv.nextTrainCostGold)} Emas) dan stok Minuman Energi melimpah (<strong>${fmtInt(adv.energyDrinks)} kaleng</strong> = ${fmtDec(adv.drinksRunwayDays, 1)} hari).<br>
+      advBody = `Emas tunai (<strong>${fmtInt(adv.goldNow)} Emas</strong>) sudah menutup seluruh kewajiban (<strong>${fmtInt(adv.totalRequiredGold)} Emas</strong>: ${obligationBreakdown}) dan stok Minuman Energi melimpah (<strong>${fmtInt(adv.energyDrinks)} kaleng</strong> = ${fmtDec(adv.drinksRunwayDays, 1)} hari).<br>
         • Tidak perlu banting harga! Boleh antre di <strong>${fmtEmas(adv.advisedMfgPrice)}</strong> (${esc(mfgItemName)}) / <strong>${fmtEmas(adv.advisedRawPrice)}</strong> (${esc(rawItemName)}) untuk margin penuh.<br>
-        • <strong>Batas aman belanja Minuman Energi:</strong> maks <strong>${fmtInt(adv.safeEdSpendGoldFloor)} Emas</strong> (${fmtInt(adv.safeEdBuyCount)} kaleng) tanpa mengganggu jadwal latihan.`;
+        • <strong>Batas aman belanja Minuman Energi tunai:</strong> maks <strong>${fmtInt(adv.safeEdSpendGoldFloor)} Emas</strong> (${fmtInt(adv.safeEdBuyCount)} kaleng)${
+          adv.activeListingsGoldAtBest > 10
+            ? ` · setelah dagangan cair (${fmtInt(adv.activeListingsGoldAtBest)} Emas): <strong>${fmtInt(adv.projectedEdSpendGoldFloor)} Emas</strong>`
+            : ''
+        }.${undercutWarn}${ironLockNote}`;
     }
+
+    const factoryExpStripHtml = upSt
+      ? `<div style="padding:8px 9px;border-radius:10px;background:rgba(10,16,28,0.72);border:1px solid ${
+          upSt.stage === 'READY'
+            ? 'rgba(239,68,68,0.48)'
+            : upSt.stage === 'IMMINENT'
+            ? 'rgba(245,158,11,0.45)'
+            : 'rgba(148,163,184,0.16)'
+        };margin-bottom:8px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:5px;">
+            <span style="font-size:11.5px;font-weight:700;color:#f1f5f9;">🏭 ${esc(upSt.companyName)} (Lv ${upSt.level} → ${upSt.nextLevel})</span>
+            <span class="badge ${upSt.stage === 'READY' ? 'bad' : upSt.stage === 'IMMINENT' ? 'warn' : upSt.stage === 'BUILDING' ? 'info' : ''}" style="font-size:10.5px;padding:2px 7px;">EXP ${fmtDec(Math.min(100, upSt.expPct), 1)}% · ${esc(fmtEtaHours(upSt.hoursToFull))}</span>
+          </div>
+          <div class="bar-track" style="height:6px;margin-bottom:5px;">
+            <div class="bar-fill ${upSt.expPct >= 85 ? 'over' : ''}" style="width:${Math.min(100, upSt.expPct).toFixed(1)}%"></div>
+          </div>
+          <div class="tiny num" style="margin-bottom:6px;line-height:1.45;">
+            EXP <strong>${fmtInt(upSt.expCurrent)} / ${fmtInt(upSt.expNeed)}</strong>${upSt.expRemaining > 0 ? ` (kurang ${fmtInt(upSt.expRemaining)})` : ' (PENUH!)'} · Wajib: <strong class="gold">${fmtInt(upSt.goldCost)} Emas</strong> + bakar <strong>${fmtInt(upSt.burnRawUnits)} ${esc(rawItemName)}</strong>
+            (${upSt.burnStockShortfall === 0 ? `<span class="pos">gudang ${fmtInt(upSt.warehouseStock)} ✓</span>` : `<span class="neg">gudang ${fmtInt(upSt.warehouseStock)}, kurang ${fmtInt(upSt.burnStockShortfall)}</span>`})
+          </div>
+          <label class="toggle-line" style="cursor:pointer;padding:5px 8px;font-size:11.5px;">
+            <span>Cadangkan dana upgrade pabrik besi di saran keuangan</span>
+            <input id="chk-inc-upgrade" type="checkbox" ${state.includeFactoryUpgrade ? 'checked' : ''}>
+          </label>
+        </div>`
+      : '';
 
     return `
       <div class="card">
         <div class="card-hd">
-          <span class="card-title">🧭 Penasihat Harga &amp; Anti-Latihan Putus</span>
+          <span class="card-title">🧭 Penasihat Harga, Aset &amp; Kewajiban</span>
           <span class="badge ${advCls}">${esc(adv.pricingStyle)}</span>
         </div>
         <div class="row" style="margin-bottom:8px;">
@@ -5554,33 +5829,45 @@
             </select>
           </div>
         </div>
-        <div class="kpi-grid" style="margin-bottom:8px;">
+        <div class="kpi-grid cols-2" style="margin-bottom:8px;">
           <div class="kpi">
-            <div class="kpi-label">Emas / Butuh</div>
-            <div class="kpi-val num ${adv.goldShortfall > 0 ? 'warn-txt' : 'pos'}">${fmtInt(adv.goldNow)} / ${fmtInt(adv.nextTrainCostGold)}</div>
-            <div class="kpi-sub">${adv.goldShortfall > 0 ? `Kurang ${fmtInt(adv.goldShortfallCeil)} Emas` : `Lebih +${fmtInt(adv.safeEdSpendGoldFloor)} Emas`}</div>
+            <div class="kpi-label">Emas Tunai / Kewajiban</div>
+            <div class="kpi-val num ${adv.goldShortfall > 0 ? 'warn-txt' : 'pos'}">${fmtInt(adv.goldNow)} / ${fmtInt(adv.totalRequiredGold)}</div>
+            <div class="kpi-sub">${esc(obligationBreakdown)}</div>
           </div>
           <div class="kpi">
-            <div class="kpi-label">Cadangan ${esc(tx.currencyCode)}</div>
+            <div class="kpi-label">Dagangan Pasar Global (${adv.activeListingsCount})</div>
+            <div class="kpi-val num ${adv.activeListingsTotalGold > 0 ? 'gold' : ''}">${fmtInt(adv.activeListingsTotalGold)} Emas</div>
+            <div class="kpi-sub">${
+              adv.activeListingsUndercutGold > 0.5
+                ? `⚠️ ${fmtInt(adv.activeListingsUndercutGold)} kalah harga`
+                : adv.activeListingsGoldAtBest > 0
+                ? '✓ Semua di harga termurah'
+                : 'Belum ada jualan aktif'
+            }</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">Cadangan ${esc(tx.currencyCode)} (Valas)</div>
             <div class="kpi-val num sky">${fmtInt(adv.localBalance)}</div>
-            <div class="kpi-sub">${adv.localGoldEq > 0 ? `≈ ${fmtInt(adv.localGoldEq)} Emas di Valas` : 'Cadangan lokal'}</div>
+            <div class="kpi-sub">${adv.localGoldEq > 0 ? `≈ ${fmtInt(adv.localGoldEq)} Emas ban serep` : 'Cadangan lokal'}</div>
           </div>
           <div class="kpi">
-            <div class="kpi-label">Stok Minuman</div>
+            <div class="kpi-label">Stok Minuman Energi</div>
             <div class="kpi-val num ${adv.drinksRunwayDays >= 0.8 ? 'pos' : 'warn-txt'}">${fmtInt(adv.energyDrinks)}</div>
-            <div class="kpi-sub">Cukup ~${fmtDec(adv.drinksRunwayDays, 1)} hari</div>
+            <div class="kpi-sub">Cukup ~${fmtDec(adv.drinksRunwayDays, 1)} hari kerja</div>
           </div>
         </div>
+        ${factoryExpStripHtml}
         <div class="kpi-grid cols-2" style="margin-bottom:8px;">
           <div class="kpi">
             <div class="kpi-label">Saran Jual ${esc(mfgItemName)} Sekarang</div>
             <div class="kpi-val num gold">${fmtEmas(adv.advisedMfgPrice)}</div>
-            <div class="kpi-sub">Margin ${fmtDec(adv.advisedMfgMarginPct, 1)}%${adv.mfgUnitsNeeded > 0 ? ` · Jual ${fmtInt(adv.mfgUnitsNeeded)} unit` : ''}</div>
+            <div class="kpi-sub">Margin ${fmtDec(adv.advisedMfgMarginPct, 1)}%${adv.extraMfgToList > 0 ? ` · Tambah ${fmtInt(adv.extraMfgToList)} unit` : adv.listingsCoverAllObligations && adv.goldShortfall > 0 ? ' · Dagangan cukup ✓' : ''}</div>
           </div>
           <div class="kpi">
             <div class="kpi-label">Saran Jual ${esc(rawItemName)} Sekarang</div>
             <div class="kpi-val num gold">${fmtEmas(adv.advisedRawPrice)}</div>
-            <div class="kpi-sub">Margin ${fmtDec(adv.advisedRawMarginPct, 1)}%${adv.rawUnitsNeeded > 0 ? ` · Jual ${fmtInt(adv.rawUnitsNeeded)} unit` : ''}</div>
+            <div class="kpi-sub">Margin ${fmtDec(adv.advisedRawMarginPct, 1)}%${adv.extraRawToList > 0 ? ` · Tambah ${fmtInt(adv.extraRawToList)} unit` : ''}</div>
           </div>
         </div>
         <div class="callout ${advCls === 'warn' ? '' : advCls}">
@@ -5731,8 +6018,8 @@
             ? `<div class="sep"></div>
                <div class="tiny" style="margin-bottom:5px;"><strong>Hitung Balik Modal Upgrade ${esc(s.rawCompany?.name || 'Pabrik Besi')} (+1 Level):</strong></div>
                <div class="row" style="margin-bottom:6px;">
-                 <div class="field"><label for="inp-up-raw-g">Biaya Emas</label><input id="inp-up-raw-g" type="number" min="0" value="${esc(state.upgradeRawGold)}"></div>
-                 <div class="field"><label for="inp-up-raw-b">Bakar Besi</label><input id="inp-up-raw-b" type="number" min="0" value="${esc(state.upgradeRawBurn)}"></div>
+                 <div class="field"><label for="inp-up-raw-g">Biaya Emas (otomatis)</label><input id="inp-up-raw-g" type="number" min="0" placeholder="${fmtInt(s.effUpgradeRawGold)}" value="${state.upgradeRawGold !== null ? esc(state.upgradeRawGold) : ''}"></div>
+                 <div class="field"><label for="inp-up-raw-b">Bakar Besi (otomatis)</label><input id="inp-up-raw-b" type="number" min="0" placeholder="${fmtInt(s.effUpgradeRawBurn)}" value="${state.upgradeRawBurn !== null ? esc(state.upgradeRawBurn) : ''}"></div>
                </div>
                <div class="tiny num">
                  Tambahan hasil: <strong class="pos">+${fmtInt(uRaw.extraUnitsPerDay)} ${esc(rawItemName)}/hari</strong> → balik modal dalam <strong>${Number.isFinite(uRaw.paybackDays) ? `${fmtDec(uRaw.paybackDays, 1)} hari` : '—'}</strong>.
@@ -6428,6 +6715,10 @@
         state.allowNightEdu = Boolean(el.checked);
         savePrefs({ allowNightEdu: state.allowNightEdu });
         renderUI();
+      } else if (el.id === 'chk-inc-upgrade') {
+        state.includeFactoryUpgrade = Boolean(el.checked);
+        savePrefs({ includeFactoryUpgrade: state.includeFactoryUpgrade });
+        renderUI();
       } else if (el.id === 'chk-tr-auto') {
         state.trAutoEnabled = Boolean(el.checked);
         savePrefs({ trAutoEnabled: state.trAutoEnabled });
@@ -6509,11 +6800,11 @@
         state.overrides.combatForwardPct = el.value.trim();
         renderUI();
       } else if (el.id === 'inp-up-raw-g') {
-        state.upgradeRawGold = Math.max(0, Core.toNum(el.value, 0));
+        state.upgradeRawGold = el.value.trim() === '' ? null : Math.max(0, Core.toNum(el.value, 0));
         savePrefs({ upgradeRawGold: state.upgradeRawGold });
         renderUI();
       } else if (el.id === 'inp-up-raw-b') {
-        state.upgradeRawBurn = Math.max(0, Core.toNum(el.value, 0));
+        state.upgradeRawBurn = el.value.trim() === '' ? null : Math.max(0, Core.toNum(el.value, 0));
         savePrefs({ upgradeRawBurn: state.upgradeRawBurn });
         renderUI();
       } else if (el.id === 'inp-target-eco') {
