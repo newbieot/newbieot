@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Parlamentum Helper — ED, Produksi, Profit, Serangan & Translate Chat
 // @namespace    https://posnew.com/tools
-// @version      1.2.1
+// @version      1.2.2
 // @description  HUD real-time & 100% dinamis untuk Parlamentum.org: simulasi Energy Drink & lembur 12.500+, produksi pabrik RAW/T1, kalkulator Profit & Margin (HPP ED vs Global Market/Lokal/Bank Dunia + pajak negara + rekomendasi harga), monitor gudang & listing, radar countdown, kalkulator ROI upgrade, damage serangan, serta translasi otomatis per pesan chat non-ID/EN & translasi ketikan Indonesia ke Turki/Spanyol/Inggris.
 // @author       Ikhsan Radiansyah (PosNew Hub)
 // @match        https://parlamentum.org/*
@@ -160,13 +160,28 @@
     return c.split('-')[0];
   }
 
+  const ID_FAMILY_LANGS = new Set([
+    'id', 'ms', 'iba', 'jv', 'su', 'min', 'bjn', 'ban', 'ace', 'bug', 'mak', 'mad', 'bbc', 'bts', 'btx'
+  ]);
+
   function isSkippedAutoLang(detectedLang, skipMode) {
     const norm = normalizeLangCode(detectedLang);
     if (!norm) return true;
     if (skipMode === 'none') return norm === 'id';
-    if (skipMode === 'id_only') return norm === 'id' || norm === 'ms';
-    // default 'id_en': skip Indonesian, Malay, and English
-    return norm === 'id' || norm === 'ms' || norm === 'en';
+    if (skipMode === 'id_only') return ID_FAMILY_LANGS.has(norm);
+    // default 'id_en': skip Indonesian/Malay/regional Nusantara languages and English
+    return ID_FAMILY_LANGS.has(norm) || norm === 'en';
+  }
+
+  function isTranslationTooSimilar(original, translated) {
+    const a = String(original || '').toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').trim().split(/\s+/).filter(Boolean);
+    const b = String(translated || '').toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').trim().split(/\s+/).filter(Boolean);
+    if (a.length === 0 || b.length === 0) return true;
+    if (a.join(' ') === b.join(' ')) return true;
+    const setB = new Set(b);
+    let overlap = 0;
+    for (const w of a) if (setB.has(w)) overlap++;
+    return overlap / Math.max(a.length, b.length) >= 0.78;
   }
 
   function langShortLabel(code) {
@@ -1177,6 +1192,7 @@
     shouldConsiderForAutoTranslate,
     normalizeLangCode,
     isSkippedAutoLang,
+    isTranslationTooSimilar,
     langShortLabel,
     getFatigueParams,
     effectiveEnergyCumulative,
@@ -1223,9 +1239,9 @@
   pageWin.__PARLAMENTUM_HELPER_LOADED__ = true;
 
   const Core = (typeof globalThis !== 'undefined' && globalThis.ParlamentumHelperCore) || window.ParlamentumHelperCore;
-  const VERSION = '1.2.1';
+  const VERSION = '1.2.2';
   const STORAGE_KEY = 'parlamentum_helper_prefs_v1';
-  const HEADERS_KEY = 'parlamentum_helper_auth_hdrs_v1';
+  const HEADERS_KEY = 'parlamentum_helper_auth_hdrs_v2';
   const TR_CACHE_KEY = 'parlamentum_helper_tr_cache_v1';
 
   function esc(str) {
@@ -1300,8 +1316,20 @@
     } catch (_) {}
   }
 
-  // ---- Captured Auth Headers (`x-device-id`, `x-fp`) — Firefox Xray & Chrome Safe ----
+  // ---- Universal Captured API Headers (Authorization, x-device-id, x-fp, any x-*) ----
+  // Captures ALL auth/custom headers from Parlamentum's own successful /api/* requests!
   const authHeaders = {};
+  let hasVerifiedSpaHeaders = false;
+  const FORBIDDEN_HDRS = new Set([
+    'host', 'cookie', 'referer', 'origin', 'user-agent', 'content-length',
+    'accept-encoding', 'connection', 'keep-alive', 'te', 'upgrade', 'priority',
+    'cache-control', 'pragma', 'if-none-match', 'if-modified-since'
+  ]);
+  const KNOWN_AUTH_HEADER_NAMES = [
+    'authorization', 'x-device-id', 'x-fp', 'x-csrf-token', 'x-xsrf-token',
+    'x-session-id', 'x-session', 'x-auth-token', 'x-token', 'x-api-key',
+    'x-client-id', 'x-requested-with', 'x-signature', 'x-timestamp', 'x-ts'
+  ];
 
   function unwrapObj(obj) {
     try {
@@ -1311,11 +1339,23 @@
     }
   }
 
+  function isCapturableHeader(name) {
+    const k = String(name || '').toLowerCase().trim();
+    if (!k || FORBIDDEN_HDRS.has(k) || k.startsWith('sec-') || k.startsWith('proxy-')) return false;
+    return true;
+  }
+
   function clearStoredHeaders() {
-    delete authHeaders['x-device-id'];
-    delete authHeaders['x-fp'];
+    for (const k of Object.keys(authHeaders)) delete authHeaders[k];
+    hasVerifiedSpaHeaders = false;
     try {
       sessionStorage.removeItem(HEADERS_KEY);
+    } catch (_) {}
+  }
+
+  function persistHeaders() {
+    try {
+      sessionStorage.setItem(HEADERS_KEY, JSON.stringify({ headers: authHeaders, verified: hasVerifiedSpaHeaders }));
     } catch (_) {}
   }
 
@@ -1324,81 +1364,103 @@
       const raw = sessionStorage.getItem(HEADERS_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (parsed['x-device-id']) authHeaders['x-device-id'] = parsed['x-device-id'];
-        if (parsed['x-fp']) authHeaders['x-fp'] = parsed['x-fp'];
+        const map = parsed && parsed.headers ? parsed.headers : parsed;
+        if (map && typeof map === 'object') {
+          for (const [k, v] of Object.entries(map)) {
+            if (isCapturableHeader(k) && v) authHeaders[k.toLowerCase()] = String(v);
+          }
+          if (parsed && parsed.verified) hasVerifiedSpaHeaders = true;
+        }
       }
     } catch (_) {}
-    // Only read from localStorage when key explicitly indicates device id or fingerprint
-    if (!authHeaders['x-device-id'] || !authHeaders['x-fp']) {
-      try {
-        const ls = pageWin.localStorage || localStorage;
-        for (let i = 0; i < ls.length; i++) {
-          const k = ls.key(i) || '';
-          const v = ls.getItem(k) || '';
-          const cleanV = v.replace(/^"|"$/g, '').trim();
-          if (!authHeaders['x-device-id'] && /device/i.test(k) && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanV)) {
-            authHeaders['x-device-id'] = cleanV;
-          }
-          if (!authHeaders['x-fp'] && /(?:^|[_-])fp(?:$|[_-])|finger/i.test(k) && /^[0-9a-f]{64}$/i.test(cleanV)) {
-            authHeaders['x-fp'] = cleanV;
-          }
-        }
-      } catch (_) {}
-    }
   }
 
-  function rememberHeader(name, val) {
-    if (!name || !val) return;
-    const k = String(name).toLowerCase().trim();
-    if (k === 'x-device-id' || k === 'x-fp') {
-      const sVal = String(val).trim();
-      if (sVal && authHeaders[k] !== sVal) {
-        authHeaders[k] = sVal;
-        try {
-          sessionStorage.setItem(HEADERS_KEY, JSON.stringify(authHeaders));
-        } catch (_) {}
-      }
-    }
-  }
-
-  function sniffHeadersFromObject(hdrs) {
+  function extractHeadersToMap(hdrs, outMap) {
     if (!hdrs) return;
     const targets = [hdrs];
     const unwrapped = unwrapObj(hdrs);
     if (unwrapped && unwrapped !== hdrs) targets.push(unwrapped);
 
+    const put = (k, v) => {
+      if (!k || v === undefined || v === null) return;
+      const key = String(k).toLowerCase().trim();
+      const val = String(v).trim();
+      if (val && isCapturableHeader(key)) outMap[key] = val;
+    };
+
     for (const h of targets) {
       try {
-        if (typeof h.get === 'function') {
-          const d = h.get('x-device-id');
-          const f = h.get('x-fp');
-          if (d) rememberHeader('x-device-id', d);
-          if (f) rememberHeader('x-fp', f);
+        if (typeof h.entries === 'function') {
+          for (const pair of h.entries()) {
+            if (pair && pair.length >= 2) put(pair[0], pair[1]);
+          }
         }
       } catch (_) {}
       try {
         if (typeof h.forEach === 'function') {
-          h.forEach((v, k) => rememberHeader(k, v));
+          h.forEach((v, k) => put(k, v));
+        }
+      } catch (_) {}
+      try {
+        if (typeof h.get === 'function') {
+          for (const name of KNOWN_AUTH_HEADER_NAMES) {
+            const val = h.get(name);
+            if (val) put(name, val);
+          }
         }
       } catch (_) {}
       try {
         if (Array.isArray(h)) {
           for (let i = 0; i < h.length; i++) {
             const pair = h[i];
-            if (pair && pair.length >= 2) rememberHeader(pair[0], pair[1]);
+            if (pair && pair.length >= 2) put(pair[0], pair[1]);
           }
         } else if (typeof h === 'object') {
-          // Direct property lookup works reliably across Firefox Xray & unwrapped objects
-          const keys = ['x-device-id', 'X-Device-Id', 'X-DEVICE-ID', 'x-fp', 'X-Fp', 'X-FP'];
-          for (const k of keys) {
-            if (h[k]) rememberHeader(k, h[k]);
+          for (const name of KNOWN_AUTH_HEADER_NAMES) {
+            if (h[name]) put(name, h[name]);
+            const cap = name.replace(/(^|-)([a-z])/g, (_, a, b) => a + b.toUpperCase());
+            if (h[cap]) put(name, h[cap]);
           }
-          for (const k of Object.keys(h)) {
-            rememberHeader(k, h[k]);
-          }
+          for (const k of Object.keys(h)) put(k, h[k]);
         }
       } catch (_) {}
     }
+  }
+
+  function mergeCapturedHeaders(map, markVerified = false) {
+    let changed = false;
+    for (const [k, v] of Object.entries(map || {})) {
+      if (isCapturableHeader(k) && v && authHeaders[k] !== v) {
+        authHeaders[k] = v;
+        changed = true;
+      }
+    }
+    if (markVerified && Object.keys(authHeaders).length > 0) {
+      if (!hasVerifiedSpaHeaders) changed = true;
+      hasVerifiedSpaHeaders = true;
+    }
+    if (changed) persistHeaders();
+    return changed;
+  }
+
+  function hasUsableAuth() {
+    return (
+      hasVerifiedSpaHeaders ||
+      Boolean(authHeaders.authorization) ||
+      Boolean(authHeaders['x-device-id'] && authHeaders['x-fp'])
+    );
+  }
+
+  function authHeaderSummary() {
+    const keys = Object.keys(authHeaders).filter((k) => k !== 'content-type' && k !== 'accept');
+    if (keys.length === 0) return 'belum tertangkap';
+    return keys
+      .map((k) => {
+        const v = authHeaders[k] || '';
+        const preview = k === 'authorization' ? `${v.split(' ')[0]} …` : `${v.slice(0, 6)}…`;
+        return `${k} (${preview})`;
+      })
+      .join(' · ');
   }
 
   loadStoredHeaders();
@@ -1581,13 +1643,26 @@
     scheduleRender();
   }
 
-  // ---- Intercept pageWin.fetch & XHR (Cross-browser Chrome/Edge/Firefox Xray safe) ----
+  // ---- Intercept pageWin.fetch & XHR (Captures ALL auth headers from live 200 OK game requests) ----
   const origFetch = pageWin.fetch.bind(pageWin);
   let pendingAutoSyncAfterCapture = false;
   let authSyncDebounce = null;
 
+  function triggerAutoSyncSoon() {
+    if (authSyncDebounce) return;
+    authSyncDebounce = setTimeout(() => {
+      authSyncDebounce = null;
+      if (!state.syncing && (state.companies.length === 0 || Object.keys(state.globalBook).length === 0)) {
+        syncAllLive(false);
+      }
+    }, 550);
+  }
+
   function patchedFetchImpl(input, init) {
     let urlStr = '';
+    const reqCaptured = {};
+    let isSameOriginApi = false;
+
     try {
       const rawInput = unwrapObj(input);
       const rawInit = unwrapObj(init);
@@ -1595,54 +1670,54 @@
       else if (rawInput && typeof rawInput.href === 'string') urlStr = rawInput.href;
       else if (rawInput && typeof rawInput.url === 'string') urlStr = rawInput.url;
 
-      const prevDev = authHeaders['x-device-id'] || '';
-      const prevFp = authHeaders['x-fp'] || '';
-      if (input && typeof input === 'object' && input.headers) sniffHeadersFromObject(input.headers);
-      if (rawInput && typeof rawInput === 'object' && rawInput.headers) sniffHeadersFromObject(rawInput.headers);
-      if (init && init.headers) sniffHeadersFromObject(init.headers);
-      if (rawInit && rawInit.headers) sniffHeadersFromObject(rawInit.headers);
+      const parsedUrl = new URL(urlStr, pageWin.location.origin);
+      isSameOriginApi = parsedUrl.origin === pageWin.location.origin && parsedUrl.pathname.startsWith('/api/');
 
-      const hasAuthNow = Boolean(authHeaders['x-device-id'] && authHeaders['x-fp']);
-      const headersChanged =
-        authHeaders['x-device-id'] !== prevDev || authHeaders['x-fp'] !== prevFp;
-      if (hasAuthNow && (pendingAutoSyncAfterCapture || headersChanged || state.companies.length === 0)) {
-        pendingAutoSyncAfterCapture = false;
-        if (headersChanged || state.companies.length === 0) {
-          if (!authSyncDebounce) {
-            authSyncDebounce = setTimeout(() => {
-              authSyncDebounce = null;
-              if (!state.syncing && (state.companies.length === 0 || Object.keys(state.globalBook).length === 0)) {
-                syncAllLive(false);
-              }
-            }, 600);
+      if (isSameOriginApi) {
+        if (input && typeof input === 'object' && input.headers) extractHeadersToMap(input.headers, reqCaptured);
+        if (rawInput && typeof rawInput === 'object' && rawInput.headers) extractHeadersToMap(rawInput.headers, reqCaptured);
+        if (init && init.headers) extractHeadersToMap(init.headers, reqCaptured);
+        if (rawInit && rawInit.headers) extractHeadersToMap(rawInit.headers, reqCaptured);
+        if (Object.keys(reqCaptured).length > 0) {
+          const changed = mergeCapturedHeaders(reqCaptured, false);
+          if (changed && (pendingAutoSyncAfterCapture || state.companies.length === 0)) {
+            pendingAutoSyncAfterCapture = false;
+            triggerAutoSyncSoon();
           }
         }
       }
     } catch (_) {}
 
     const promise = origFetch(input, init);
-    try {
-      const parsedUrl = new URL(urlStr, pageWin.location.origin);
-      if (parsedUrl.origin === pageWin.location.origin && parsedUrl.pathname.startsWith('/api/')) {
+    if (isSameOriginApi) {
+      try {
+        const parsedUrl = new URL(urlStr, pageWin.location.origin);
         const rawInit = unwrapObj(init);
         const rawInput = unwrapObj(input);
         const method = String((rawInit && rawInit.method) || (rawInput && rawInput.method) || 'GET').toUpperCase();
-        if (method === 'GET') {
-          promise
-            .then((res) => {
-              if (!res || !res.ok) return;
-              const ct = res.headers && res.headers.get ? res.headers.get('content-type') || '' : '';
-              if (!ct.includes('json')) return;
-              return res
-                .clone()
-                .json()
-                .then((json) => ingestApiResponse(parsedUrl.pathname, unwrapObj(json)))
-                .catch(() => {});
-            })
-            .catch(() => {});
-        }
-      }
-    } catch (_) {}
+        promise
+          .then((res) => {
+            if (!res || !res.ok) return;
+            // Confirm headers from a genuinely 200 OK game request!
+            if (Object.keys(reqCaptured).length > 0) {
+              const changed = mergeCapturedHeaders(reqCaptured, true);
+              if (changed || pendingAutoSyncAfterCapture || state.companies.length === 0) {
+                pendingAutoSyncAfterCapture = false;
+                triggerAutoSyncSoon();
+              }
+            }
+            if (method !== 'GET') return;
+            const ct = res.headers && res.headers.get ? res.headers.get('content-type') || '' : '';
+            if (!ct.includes('json')) return;
+            return res
+              .clone()
+              .json()
+              .then((json) => ingestApiResponse(parsedUrl.pathname, unwrapObj(json)))
+              .catch(() => {});
+          })
+          .catch(() => {});
+      } catch (_) {}
+    }
     return promise;
   }
 
@@ -1658,7 +1733,9 @@
     const origSetHdr = pageWin.XMLHttpRequest.prototype.setRequestHeader;
     const wrappedSetHdr = function (name, value) {
       try {
-        rememberHeader(name, value);
+        if (isCapturableHeader(name) && value) {
+          mergeCapturedHeaders({ [String(name).toLowerCase().trim()]: String(value).trim() }, false);
+        }
       } catch (_) {}
       return origSetHdr.apply(this, arguments);
     };
@@ -1670,19 +1747,14 @@
   } catch (_) {}
 
   async function apiGet(path) {
-    const headers = { 'content-type': 'application/json' };
-    if (authHeaders['x-device-id']) headers['x-device-id'] = authHeaders['x-device-id'];
-    if (authHeaders['x-fp']) headers['x-fp'] = authHeaders['x-fp'];
-
+    const headers = { 'content-type': 'application/json', ...authHeaders };
     const reqOpts = {
       method: 'GET',
       credentials: 'include',
       headers
     };
 
-    // Critical for Firefox Violentmonkey/Tampermonkey Xray Vision:
-    // Passing a sandbox object directly to unsafeWindow.fetch drops headers/credentials!
-    // Use cloneInto(reqOpts, pageWin) when available, and fall back to sandbox window.fetch if 401/Xray error.
+    // Pass cloned options into pageWin.fetch in Firefox Xray environments, and fall back to window.fetch if needed.
     let res;
     try {
       if (typeof cloneInto === 'function' && pageWin !== window) {
@@ -1694,10 +1766,21 @@
       res = await window.fetch(path, reqOpts);
     }
 
+    // If Parlamentum itself wrapped pageWin.fetch after document-start, try calling the current pageWin.fetch as fallback
+    if (res && (res.status === 401 || res.status === 403) && pageWin.fetch && pageWin.fetch !== patchedFetchImpl) {
+      try {
+        const retryPage = await pageWin.fetch(
+          path,
+          typeof cloneInto === 'function' && pageWin !== window ? cloneInto(reqOpts, pageWin) : reqOpts
+        );
+        if (retryPage && retryPage.ok) res = retryPage;
+      } catch (_) {}
+    }
+
     if (res && (res.status === 401 || res.status === 403) && window.fetch && pageWin !== window) {
       try {
-        const retryRes = await window.fetch(path, reqOpts);
-        if (retryRes && retryRes.ok) res = retryRes;
+        const retryWin = await window.fetch(path, reqOpts);
+        if (retryWin && retryWin.ok) res = retryWin;
       } catch (_) {}
     }
 
@@ -2089,7 +2172,7 @@
           if (!el.isConnected || el.dataset.phTrText !== text) return;
           if (!res || !res.translated) return;
           if (Core.isSkippedAutoLang(res.detectedLang, state.trSkipMode)) return;
-          if (res.translated.toLowerCase().trim() === text.toLowerCase().trim()) return;
+          if (Core.isTranslationTooSimilar(text, res.translated)) return;
           renderTranslationUnderMessage(trHost, res, false);
         })
         .catch(() => {});
@@ -2338,8 +2421,8 @@
 
   async function syncAllLive(userTriggered = false) {
     if (state.syncing) return;
-    if (!authHeaders['x-device-id'] || !authHeaders['x-fp']) loadStoredHeaders();
-    if (!authHeaders['x-device-id'] || !authHeaders['x-fp']) {
+    if (!hasUsableAuth()) loadStoredHeaders();
+    if (!hasUsableAuth()) {
       pendingAutoSyncAfterCapture = true;
       state.lastError =
         'Menunggu 1 trafik sesi game (klik menu/halaman apa saja di Parlamentum) agar header sesi tertangkap otomatis.';
@@ -2368,13 +2451,13 @@
         (r) => r.status === 'rejected' && /HTTP 401|HTTP 403/.test(String(r.reason))
       );
       if (failedAuth.length > 0) {
-        // Clear potentially stale cached headers so the next game fetch refreshes them cleanly
+        const hdrNames = Object.keys(authHeaders).filter((k) => k !== 'content-type' && k !== 'accept');
         if (failedAuth.length >= 3) {
           clearStoredHeaders();
           pendingAutoSyncAfterCapture = true;
         }
         const sampleErr = String(failedAuth[0].reason?.message || failedAuth[0].reason || '');
-        state.lastError = `Autentikasi API tertolak (${sampleErr}) — klik menu/refresh 1× di Parlamentum lalu tekan ↻ Sync.`;
+        state.lastError = `Autentikasi API tertolak (${sampleErr}; hdr: ${hdrNames.join(', ') || 'kosong'}) — klik menu/refresh 1× di Parlamentum lalu tekan ↻ Sync.`;
       }
 
       const slugsToFetch = new Set();
@@ -3985,14 +4068,13 @@
       <div class="card">
         <div class="card-hd">
           <span class="card-title">Status Data Live &amp; Auto-Refresh</span>
-          <span class="badge ${authHeaders['x-device-id'] && authHeaders['x-fp'] ? 'ok' : 'warn'}">${
-            authHeaders['x-device-id'] && authHeaders['x-fp'] ? 'Auth Sesi Siap' : 'Menunggu Trafik Game'
+          <span class="badge ${hasUsableAuth() ? 'ok' : 'warn'}">${
+            hasUsableAuth() ? 'Auth Sesi Siap' : 'Menunggu Trafik Game'
           }</span>
         </div>
         <div class="chip-row" style="margin-bottom:8px;">${badges}</div>
         <div class="tiny num" style="margin-bottom:8px;">
-          x-device-id: <strong>${authHeaders['x-device-id'] ? esc(authHeaders['x-device-id'].slice(0, 8) + '…') : 'belum tertangkap'}</strong> ·
-          x-fp: <strong>${authHeaders['x-fp'] ? esc(authHeaders['x-fp'].slice(0, 8) + '…') : 'belum tertangkap'}</strong>
+          Header tertangkap: <strong>${esc(authHeaderSummary())}</strong>
         </div>
         <div class="row">
           <div class="field">
