@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Parlamentum Helper — Hitung Hasil, Untung, Serangan & Terjemah Chat
 // @namespace    https://posnew.com/tools
-// @version      1.6.0
+// @version      1.6.1
 // @description  Alat bantu real-time untuk Parlamentum.org (Bahasa Indonesia simpel & jelas): hitung hasil Besi & Senjata T1 dari Minuman Energi (termasuk lembur 12.500+), kalkulator untung Emas & margin setelah pajak negara + saran harga jual, analisis untung/rugi pegawai pabrik, kalkulator serangan, jam selesai latihan WIB, terjemahan 1-klik baca & tulis artikel pers (Alt+T), terjemahan chat & DM (/messages), serta tombol Sembunyikan/Recall tampilan translate.
 // @author       Ikhsan Radiansyah (PosNew Hub)
 // @match        https://parlamentum.org/*
@@ -1465,7 +1465,7 @@
   pageWin.__PARLAMENTUM_HELPER_LOADED__ = true;
 
   const Core = (typeof globalThis !== 'undefined' && globalThis.ParlamentumHelperCore) || window.ParlamentumHelperCore;
-  const VERSION = '1.6.0';
+  const VERSION = '1.6.1';
   const STORAGE_KEY = 'parlamentum_helper_prefs_v1';
   const HEADERS_KEY = 'parlamentum_helper_auth_hdrs_v2';
   const TR_CACHE_KEY = 'parlamentum_helper_tr_cache_v1';
@@ -4183,44 +4183,50 @@
     #launcher-wrap {
       pointer-events: none;
       position: fixed;
-      right: 16px;
-      bottom: 76px;
+      right: 12px;
+      bottom: 58px;
       display: inline-flex;
       align-items: center;
-      gap: 7px;
+      gap: 5px;
     }
     #launcher, #btn-recall-tr {
       pointer-events: auto;
       display: inline-flex;
       align-items: center;
-      gap: 8px;
-      padding: 9px 14px;
+      justify-content: center;
+      gap: 5px;
+      height: 26px;
+      padding: 0 9px;
       border-radius: 999px;
-      border: 1px solid rgba(245, 158, 11, 0.5);
-      background: linear-gradient(135deg, rgba(13, 20, 34, 0.96), rgba(20, 31, 51, 0.96));
-      color: #f8fafc;
-      font: 700 12.5px/1.2 Inter, system-ui, sans-serif;
+      border: 1px solid rgba(245, 158, 11, 0.42);
+      background: rgba(11, 18, 32, 0.88);
+      backdrop-filter: blur(6px);
+      color: #e2e8f0;
+      font: 700 11px/1 Inter, system-ui, sans-serif;
       cursor: pointer;
-      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.48);
-      transition: transform .16s ease, border-color .16s ease;
+      opacity: 0.78;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+      transition: opacity .15s ease, transform .15s ease, border-color .15s ease;
     }
     #btn-recall-tr {
-      padding: 9px 12px;
-      border-color: rgba(56, 189, 248, 0.55);
+      width: 26px;
+      padding: 0;
+      border-color: rgba(56, 189, 248, 0.48);
       color: #7dd3fc;
-      font-size: 12px;
+      font-size: 12.5px;
     }
-    #btn-recall-tr:hover { transform: translateY(-2px); border-color: rgba(56, 189, 248, 0.95); color: #e0f2fe; }
-    #launcher:hover { transform: translateY(-2px); border-color: rgba(245, 158, 11, 0.95); }
+    #launcher:hover, #btn-recall-tr:hover {
+      opacity: 1;
+      transform: translateY(-1px);
+      border-color: rgba(245, 158, 11, 0.9);
+      color: #ffffff;
+    }
+    #btn-recall-tr:hover { border-color: rgba(56, 189, 248, 0.95); color: #e0f2fe; }
     #launcher .dot {
-      width: 8px; height: 8px; border-radius: 50%;
-      background: #10b981; box-shadow: 0 0 8px rgba(16, 185, 129, 0.8); flex: 0 0 auto;
+      width: 6px; height: 6px; border-radius: 50%;
+      background: #10b981; box-shadow: 0 0 6px rgba(16, 185, 129, 0.8); flex: 0 0 auto;
     }
-    #launcher .dot.warn { background: #f59e0b; box-shadow: 0 0 8px rgba(245, 158, 11, 0.8); }
-    #launcher .pill-meta {
-      color: #cbd5e1; font-weight: 600; font-size: 11.5px;
-      border-left: 1px solid rgba(148, 163, 184, 0.25); padding-left: 8px;
-    }
+    #launcher .dot.warn { background: #f59e0b; box-shadow: 0 0 6px rgba(245, 158, 11, 0.8); }
     #launcher[hidden], #btn-recall-tr[hidden], #panel[hidden] { display: none !important; }
 
     #panel {
@@ -5307,11 +5313,10 @@
       <style>${STYLES}</style>
       <div class="visually-hidden" id="sr-live" aria-live="polite"></div>
       <div id="launcher-wrap">
-        <button type="button" id="btn-recall-tr" title="Munculkan kembali fitur translate di Chat, DM & Artikel (Alt+Shift+T)" hidden>🌐 Tampilkan Translate</button>
-        <button type="button" id="launcher" aria-label="Buka Parlamentum Helper">
+        <button type="button" id="btn-recall-tr" aria-label="Tampilkan lagi fitur translate" title="Tampilkan lagi fitur translate di Chat, DM & Artikel (Alt+Shift+T)" hidden>🌐</button>
+        <button type="button" id="launcher" aria-label="Buka Parlamentum Helper" title="Buka Parlamentum Helper">
           <span class="dot" id="launcher-dot"></span>
-          <span>Parlamentum Helper</span>
-          <span class="pill-meta num" id="launcher-meta">Memuat…</span>
+          <span>Helper</span>
         </button>
       </div>
       <section id="panel" role="region" aria-label="Parlamentum Helper" hidden>
@@ -5679,7 +5684,6 @@
     const launcher = shadowRoot.getElementById('launcher');
     const recallTrBtn = shadowRoot.getElementById('btn-recall-tr');
     const launcherDot = shadowRoot.getElementById('launcher-dot');
-    const launcherMeta = shadowRoot.getElementById('launcher-meta');
     const panel = shadowRoot.getElementById('panel');
     const hdrTitle = shadowRoot.getElementById('hdr-title');
     const hdrSub = shadowRoot.getElementById('hdr-sub');
@@ -5694,9 +5698,9 @@
     launcherDot.classList.toggle('warn', !s.hasData || s.workEnergyToday > s.threshold);
     if (s.hasData) {
       const bestMgn = s.econ.bestPrimary === 'INTEGRATED' ? s.econ.integrated.marginPct : s.econ.raw.marginPct;
-      launcherMeta.textContent = `Sisa ${fmtInt(s.remainToThreshold)} energi · Margin ${fmtDec(bestMgn, 0)}%`;
+      launcher.title = `Buka Parlamentum Helper · Sisa ${fmtInt(s.remainToThreshold)} energi · Margin ${fmtDec(bestMgn, 0)}%`;
     } else {
-      launcherMeta.textContent = 'Klik untuk buka';
+      launcher.title = 'Buka Parlamentum Helper';
     }
 
     if (!state.open) return;
