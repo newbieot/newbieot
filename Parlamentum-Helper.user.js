@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Parlamentum Helper — Hitung Hasil, Untung, Serangan & Terjemah Chat
 // @namespace    https://posnew.com/tools
-// @version      1.5.0
-// @description  Alat bantu real-time untuk Parlamentum.org (Bahasa Indonesia simpel & jelas): hitung hasil Besi & Senjata T1 dari Minuman Energi (termasuk lembur 12.500+), kalkulator untung Emas & margin setelah pajak negara + saran harga jual, analisis untung/rugi pegawai pabrik (upah mata uang vs bagi hasil), kalkulator serangan, jam selesai latihan WIB, terjemahan 1-klik artikel pers, serta terjemahan chat & DM (/messages).
+// @version      1.6.0
+// @description  Alat bantu real-time untuk Parlamentum.org (Bahasa Indonesia simpel & jelas): hitung hasil Besi & Senjata T1 dari Minuman Energi (termasuk lembur 12.500+), kalkulator untung Emas & margin setelah pajak negara + saran harga jual, analisis untung/rugi pegawai pabrik, kalkulator serangan, jam selesai latihan WIB, terjemahan 1-klik baca & tulis artikel pers (Alt+T), terjemahan chat & DM (/messages), serta tombol Sembunyikan/Recall tampilan translate.
 // @author       Ikhsan Radiansyah (PosNew Hub)
 // @match        https://parlamentum.org/*
 // @downloadURL  https://posnew.com/Parlamentum-Helper.user.js
@@ -255,6 +255,26 @@
     }
     if (rest) chunks.push(rest);
     return chunks;
+  }
+
+  function splitMarkdownLinePrefix(line) {
+    const raw = String(line ?? '');
+    const trimmed = raw.trim();
+    // Lines that must remain untouched (blank, rules, directives, pure image/link lines)
+    if (
+      !trimmed ||
+      /^-{3,}$/.test(trimmed) ||
+      /^\*{3,}$/.test(trimmed) ||
+      /^:{2,}/.test(trimmed) ||
+      /^!\[[^\]]*\]\([^)]+\)$/.test(trimmed) ||
+      /^https?:\/\/\S+$/.test(trimmed) ||
+      /^\|[\s:|-]+\|$/.test(trimmed)
+    ) {
+      return { skip: true, prefix: raw, body: '' };
+    }
+    const m = raw.match(/^(\s*(?:#{1,6}\s+|>\s+|[-*+]\s+|\d+\.\s+))(.*)$/);
+    if (m) return { skip: false, prefix: m[1], body: m[2] };
+    return { skip: false, prefix: '', body: raw };
   }
 
   // ===== 1. FORMULA KELELAHAN / LEMBUR =====
@@ -1398,6 +1418,7 @@
     langShortLabel,
     langFullNameId,
     splitTextForTranslation,
+    splitMarkdownLinePrefix,
     getFatigueParams,
     effectiveEnergyCumulative,
     effectiveEnergyDelta,
@@ -1444,7 +1465,7 @@
   pageWin.__PARLAMENTUM_HELPER_LOADED__ = true;
 
   const Core = (typeof globalThis !== 'undefined' && globalThis.ParlamentumHelperCore) || window.ParlamentumHelperCore;
-  const VERSION = '1.5.0';
+  const VERSION = '1.6.0';
   const STORAGE_KEY = 'parlamentum_helper_prefs_v1';
   const HEADERS_KEY = 'parlamentum_helper_auth_hdrs_v2';
   const TR_CACHE_KEY = 'parlamentum_helper_tr_cache_v1';
@@ -1774,6 +1795,7 @@
     upgradeMfgBurn: Core.toNum(prefs.upgradeMfgBurn, 1375),
 
     trAutoEnabled: prefs.trAutoEnabled !== undefined ? Boolean(prefs.trAutoEnabled) : true,
+    trUiHidden: Boolean(prefs.trUiHidden),
     trSkipMode: prefs.trSkipMode || 'id_en',
     trReplyLang: prefs.trReplyLang || 'tr',
     trBoxSource: '',
@@ -2361,6 +2383,29 @@
       .ph-wf-badge.bad { background: rgba(239,68,68,0.18); border: 1px solid rgba(239,68,68,0.52); color: #fca5a5; }
       .ph-wf-badge.share { background: rgba(56,189,248,0.15); border: 1px solid rgba(56,189,248,0.42); color: #7dd3fc; }
       .ph-wf-badge.owner { background: rgba(245,158,11,0.16); border: 1px solid rgba(245,158,11,0.45); color: #fde68a; }
+      .ph-c-hide {
+        margin-left: 4px; border: 1px solid rgba(148,163,184,0.22); background: rgba(15,23,42,0.75);
+        color: #94a3b8; border-radius: 6px; padding: 3px 6px;
+        font: 700 10px/1.2 Inter, system-ui, sans-serif; cursor: pointer;
+      }
+      .ph-c-hide:hover { border-color: rgba(239,68,68,0.55); color: #fca5a5; }
+      .ph-editor-tr-bar {
+        display: flex; align-items: center; gap: 5px; flex-wrap: wrap;
+        margin: 0 0 10px; padding: 7px 10px; border-radius: 10px;
+        background: linear-gradient(135deg, rgba(13,21,36,0.94), rgba(20,31,52,0.94));
+        border: 1px solid rgba(245,158,11,0.4);
+        font: 600 11.5px/1.3 Inter, system-ui, sans-serif; color: #e2e8f0;
+      }
+      html.ph-tr-hidden .ph-msg-tr-btn,
+      html.ph-tr-hidden .ph-tr-line,
+      html.ph-tr-hidden .ph-msg-host,
+      html.ph-tr-hidden .ph-composer-bar,
+      html.ph-tr-hidden .ph-art-bar,
+      html.ph-tr-hidden .ph-art-title-tr,
+      html.ph-tr-hidden .ph-comments-tr-btn,
+      html.ph-tr-hidden .ph-editor-tr-bar {
+        display: none !important;
+      }
     `;
     (document.head || document.documentElement).appendChild(style);
   }
@@ -2389,16 +2434,41 @@
     return text;
   }
 
+  function applyTranslateUiVisibility() {
+    if (document.documentElement) {
+      document.documentElement.classList.toggle('ph-tr-hidden', Boolean(state.trUiHidden));
+    }
+    // If user hides translate while viewing a translated article body, restore the original article body cleanly
+    if (state.trUiHidden) {
+      document.querySelectorAll('.ph-art-body-tr').forEach((trBody) => {
+        trBody.style.display = 'none';
+        const orig = trBody.previousElementSibling;
+        if (orig) orig.style.display = '';
+      });
+    }
+  }
+
+  function setTranslateUiHidden(hidden) {
+    state.trUiHidden = Boolean(hidden);
+    savePrefs({ trUiHidden: state.trUiHidden });
+    applyTranslateUiVisibility();
+    if (!state.trUiHidden) scanChatDomSoon();
+    scheduleRender();
+  }
+
   function setReplyLanguageEverywhere(langCode, focusNearestInput = false) {
     const norm = Core.normalizeLangCode(langCode) || 'tr';
     if (norm === 'id') return;
     state.trReplyLang = norm;
     state.trBoxTarget = norm;
     savePrefs({ trReplyLang: norm, trBoxTarget: norm });
-    document.querySelectorAll('.ph-composer-bar').forEach((bar) => syncComposerBarLangUI(bar));
+    document.querySelectorAll('.ph-composer-bar, .ph-editor-tr-bar').forEach((bar) => syncComposerBarLangUI(bar));
     if (focusNearestInput) {
-      const visibleInputs = [...document.querySelectorAll('textarea[data-testid="pm-input"], input[data-testid="chat-input"]')]
-        .filter((inp) => inp.offsetParent !== null);
+      const visibleInputs = [
+        ...document.querySelectorAll(
+          'textarea[data-testid="pm-input"], input[data-testid="chat-input"], input[data-testid="comment-composer"], input[data-testid="article-title"], textarea[data-testid="article-body"]'
+        )
+      ].filter((inp) => inp.offsetParent !== null);
       const target = visibleInputs[visibleInputs.length - 1];
       if (target) target.focus();
     }
@@ -2537,13 +2607,17 @@
     const sel = bar.querySelector('.ph-c-sel');
     if (sel) sel.value = lang;
     const goBtn = bar.querySelector('.ph-c-go');
-    if (goBtn) goBtn.textContent = `🌐 Terjemahkan ke ${Core.langShortLabel(lang)} (Alt+T)`;
+    if (goBtn) {
+      const prefix = goBtn.dataset.prefix || '🌐 Terjemahkan ke';
+      goBtn.textContent = `${prefix} ${Core.langShortLabel(lang)} (Alt+T)`;
+    }
   }
 
   function attachComposerToolbar(inputEl) {
     if (!inputEl || inputEl.dataset.phComposerBound) return;
-    const form = inputEl.closest('form');
-    if (!form || !form.parentElement) return;
+    // Supports <form> (chat/DM) AND <div class="flex"> (article comment-composer!)
+    const anchor = inputEl.closest('form') || inputEl.closest('div.flex') || inputEl.parentElement;
+    if (!anchor || !anchor.parentElement) return;
     inputEl.dataset.phComposerBound = '1';
 
     let lastOriginalText = '';
@@ -2553,11 +2627,11 @@
     bar.style.boxSizing = 'border-box';
 
     try {
-      const parentStyle = window.getComputedStyle(form.parentElement);
+      const parentStyle = window.getComputedStyle(anchor.parentElement);
       const isFlexRow =
         parentStyle.display.includes('flex') && String(parentStyle.flexDirection || '').startsWith('row');
       if (isFlexRow) {
-        form.parentElement.style.flexWrap = 'wrap';
+        anchor.parentElement.style.flexWrap = 'wrap';
         bar.style.flex = '0 0 100%';
       } else {
         bar.style.flex = '0 0 auto';
@@ -2613,6 +2687,14 @@
     status.className = 'ph-c-status';
     bar.appendChild(status);
 
+    const hideBtn = document.createElement('button');
+    hideBtn.type = 'button';
+    hideBtn.className = 'ph-c-hide';
+    hideBtn.textContent = '✕ Sembunyikan';
+    hideBtn.title = 'Sembunyikan fitur translate agar tampilan kembali normal (bisa dimunculkan lagi lewat tombol 🌐 di kanan bawah atau Alt+Shift+T)';
+    hideBtn.addEventListener('click', () => setTranslateUiHidden(true));
+    bar.appendChild(hideBtn);
+
     async function runTranslateInput() {
       const raw = String(inputEl.value || '').trim();
       if (!raw) {
@@ -2662,14 +2744,262 @@
     });
 
     inputEl.addEventListener('keydown', (e) => {
-      if (e.altKey && !e.ctrlKey && !e.metaKey && String(e.key || '').toLowerCase() === 't') {
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && String(e.key || '').toLowerCase() === 't') {
         e.preventDefault();
         runTranslateInput();
       }
     });
 
     syncComposerBarLangUI(bar);
-    form.insertAdjacentElement('beforebegin', bar);
+    anchor.insertAdjacentElement('beforebegin', bar);
+  }
+
+  // ---- Press Article Editor Translator (/press/new & article edit: Alt+T for Title + Body) ----
+  async function translateLongTextFromId(text, tl) {
+    const chunks = Core.splitTextForTranslation(text, 1100);
+    if (chunks.length === 0) return '';
+    const out = [];
+    for (const ch of chunks) {
+      const res = await translateText(ch, 'id', tl, true);
+      out.push(res.translated || ch);
+    }
+    return out.join(' ');
+  }
+
+  async function translateMarkdownFromId(markdownText, tl, onProgress) {
+    const lines = String(markdownText || '').split('\n');
+    const outLines = [...lines];
+    const workItems = [];
+    for (let i = 0; i < lines.length; i++) {
+      const parsed = Core.splitMarkdownLinePrefix(lines[i]);
+      if (!parsed.skip && Core.shouldConsiderForAutoTranslate(parsed.body)) {
+        workItems.push({ index: i, prefix: parsed.prefix, body: parsed.body });
+      }
+    }
+    let done = 0;
+    await Promise.all(
+      workItems.map(async (item) => {
+        const tr = await translateLongTextFromId(item.body, tl);
+        done += 1;
+        if (onProgress) onProgress(done, workItems.length);
+        outLines[item.index] = `${item.prefix}${tr || item.body}`;
+      })
+    );
+    return outLines.join('\n');
+  }
+
+  function attachArticleEditorTranslator() {
+    const editorConsole = document.querySelector('section[data-testid="editor-console"]');
+    const titleInput = document.querySelector('input[data-testid="article-title"]');
+    if (!editorConsole && !titleInput) return;
+    if (titleInput && titleInput.dataset.phEditorBound) return;
+    if (titleInput) titleInput.dataset.phEditorBound = '1';
+
+    const anchor = titleInput || document.querySelector('div[data-testid="editor-toolbar"]');
+    if (!anchor || !anchor.parentElement) return;
+    if (anchor.parentElement.querySelector(':scope > .ph-editor-tr-bar')) return;
+
+    let savedOrigTitle = '';
+    let savedOrigBody = '';
+
+    const bar = document.createElement('div');
+    bar.className = 'ph-editor-tr-bar';
+
+    const lbl = document.createElement('span');
+    lbl.textContent = '✍️ Tulis Artikel Bahasa Asing:';
+    lbl.style.fontWeight = '800';
+    lbl.style.color = '#fde68a';
+    bar.appendChild(lbl);
+
+    const quickLangs = [
+      { code: 'tr', label: 'Turki 🇹🇷' },
+      { code: 'es', label: 'Spanyol 🇪🇸' },
+      { code: 'en', label: 'Inggris 🇬🇧' }
+    ];
+    for (const q of quickLangs) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'ph-c-btn ph-c-lang';
+      b.dataset.lang = q.code;
+      b.textContent = q.label;
+      b.addEventListener('click', () => setReplyLanguageEverywhere(q.code, false));
+      bar.appendChild(b);
+    }
+
+    const sel = document.createElement('select');
+    sel.className = 'ph-c-sel';
+    sel.setAttribute('aria-label', 'Pilih bahasa artikel');
+    for (const l of Core.TRANSLATE_LANGS) {
+      if (l.code === 'id') continue;
+      const opt = document.createElement('option');
+      opt.value = l.code;
+      opt.textContent = l.short;
+      opt.title = l.name;
+      sel.appendChild(opt);
+    }
+    sel.addEventListener('change', () => setReplyLanguageEverywhere(sel.value, false));
+    bar.appendChild(sel);
+
+    const goBtn = document.createElement('button');
+    goBtn.type = 'button';
+    goBtn.className = 'ph-c-btn go ph-c-go';
+    goBtn.dataset.prefix = '🌐 Terjemahkan Judul & Isi ke';
+    goBtn.title = 'Terjemahkan Judul & Isi Artikel dari Bahasa Indonesia ke bahasa pilihan (Shortcut: Alt+T)';
+    bar.appendChild(goBtn);
+
+    const undoBtn = document.createElement('button');
+    undoBtn.type = 'button';
+    undoBtn.className = 'ph-c-btn';
+    undoBtn.textContent = '↩ Kembalikan Asli';
+    undoBtn.hidden = true;
+    bar.appendChild(undoBtn);
+
+    const status = document.createElement('span');
+    status.className = 'ph-c-status';
+    bar.appendChild(status);
+
+    const hideBtn = document.createElement('button');
+    hideBtn.type = 'button';
+    hideBtn.className = 'ph-c-hide';
+    hideBtn.textContent = '✕ Sembunyikan';
+    hideBtn.title = 'Sembunyikan fitur translate (Alt+Shift+T atau tombol 🌐 di kanan bawah untuk memunculkan lagi)';
+    hideBtn.addEventListener('click', () => setTranslateUiHidden(true));
+    bar.appendChild(hideBtn);
+
+    function waitMs(ms) {
+      return new Promise((r) => setTimeout(r, ms));
+    }
+
+    async function ensureMarkdownTextarea() {
+      let ta = document.querySelector('textarea[data-testid="article-body"]');
+      if (ta) return { ta, switchedFromVisual: false };
+      const mdBtn = document.querySelector('button[data-testid="editor-mode-markdown"]');
+      if (mdBtn) {
+        mdBtn.click();
+        for (let i = 0; i < 12; i++) {
+          await waitMs(60);
+          ta = document.querySelector('textarea[data-testid="article-body"]');
+          if (ta) return { ta, switchedFromVisual: true };
+        }
+      }
+      return { ta: null, switchedFromVisual: false };
+    }
+
+    async function switchBackToVisual() {
+      const visBtn = document.querySelector('button[data-testid="editor-mode-visual"]');
+      if (visBtn) {
+        await waitMs(70);
+        visBtn.click();
+      }
+    }
+
+    async function runTranslateArticleEditor(scope = 'both') {
+      const tl = state.trReplyLang || 'tr';
+      const tlName = Core.langFullNameId(tl);
+      goBtn.disabled = true;
+      status.textContent = `Menerjemahkan ke ${tlName}…`;
+
+      try {
+        const curTitleInput = document.querySelector('input[data-testid="article-title"]');
+        const rawTitle = curTitleInput ? String(curTitleInput.value || '').trim() : '';
+
+        let switchedFromVisual = false;
+        let ta = null;
+        if (scope === 'both' || scope === 'body') {
+          const ensured = await ensureMarkdownTextarea();
+          ta = ensured.ta;
+          switchedFromVisual = ensured.switchedFromVisual;
+        }
+        const rawBody = ta ? String(ta.value || '') : '';
+
+        if ((scope === 'title' && !rawTitle) || (scope === 'body' && !rawBody.trim()) || (scope === 'both' && !rawTitle && !rawBody.trim())) {
+          status.textContent = 'Ketik judul atau isi artikel dulu…';
+          if (switchedFromVisual) await switchBackToVisual();
+          return;
+        }
+
+        if ((scope === 'both' || scope === 'title') && curTitleInput && rawTitle) {
+          savedOrigTitle = rawTitle;
+          const trTitle = await translateLongTextFromId(rawTitle, tl);
+          if (trTitle) {
+            const maxLen = Core.toNum(curTitleInput.getAttribute('maxlength'), 120);
+            setReactInputValue(curTitleInput, trTitle.slice(0, maxLen));
+          }
+        }
+
+        if ((scope === 'both' || scope === 'body') && ta && rawBody.trim()) {
+          savedOrigBody = rawBody;
+          const trBody = await translateMarkdownFromId(rawBody, tl, (done, tot) => {
+            status.textContent = `Menerjemahkan bagian ${done}/${tot}…`;
+          });
+          if (trBody) {
+            const maxLen = Core.toNum(ta.getAttribute('maxlength'), 20000);
+            setReactInputValue(ta, trBody.slice(0, maxLen));
+          }
+        }
+
+        if (switchedFromVisual) await switchBackToVisual();
+
+        // Also sync article language dropdown if matching option exists
+        const localeSel = document.querySelector('select[data-testid="article-locale"]');
+        if (localeSel) {
+          const matchOpt = [...localeSel.options].find(
+            (o) => o.value.toLowerCase() === tl.toLowerCase() || o.value.toLowerCase().startsWith(tl.toLowerCase().split('-')[0])
+          );
+          if (matchOpt) {
+            const desc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
+            if (desc && desc.set) desc.set.call(localeSel, matchOpt.value);
+            else localeSel.value = matchOpt.value;
+            localeSel.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+        }
+
+        undoBtn.hidden = false;
+        status.textContent = `✓ Selesai diterjemahkan ke ${tlName}`;
+      } catch (_) {
+        status.textContent = 'Gagal menerjemahkan, coba lagi.';
+      } finally {
+        goBtn.disabled = false;
+      }
+    }
+
+    goBtn.addEventListener('click', () => runTranslateArticleEditor('both'));
+    undoBtn.addEventListener('click', async () => {
+      const curTitleInput = document.querySelector('input[data-testid="article-title"]');
+      if (curTitleInput && savedOrigTitle) setReactInputValue(curTitleInput, savedOrigTitle);
+      if (savedOrigBody) {
+        const { ta, switchedFromVisual } = await ensureMarkdownTextarea();
+        if (ta) setReactInputValue(ta, savedOrigBody);
+        if (switchedFromVisual) await switchBackToVisual();
+      }
+      undoBtn.hidden = true;
+      status.textContent = 'Dikembalikan ke Bahasa Indonesia';
+    });
+
+    // Bind Alt+T shortcut directly on article title, markdown textarea, and visual editor!
+    if (titleInput) {
+      titleInput.addEventListener('keydown', (e) => {
+        if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && String(e.key || '').toLowerCase() === 't') {
+          e.preventDefault();
+          runTranslateArticleEditor('title');
+        }
+      });
+    }
+    if (editorConsole && !editorConsole.dataset.phKeyBound) {
+      editorConsole.dataset.phKeyBound = '1';
+      editorConsole.addEventListener('keydown', (e) => {
+        if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && String(e.key || '').toLowerCase() === 't') {
+          const t = e.target;
+          if (t && (t.getAttribute?.('data-testid') === 'article-body' || t.closest?.('[data-testid="article-visual"]'))) {
+            e.preventDefault();
+            runTranslateArticleEditor('body');
+          }
+        }
+      });
+    }
+
+    syncComposerBarLangUI(bar);
+    anchor.insertAdjacentElement('beforebegin', bar);
   }
 
   let chatScanTimer = null;
@@ -2736,7 +3066,15 @@
     const status = document.createElement('span');
     status.className = 'ph-art-status';
 
-    bar.append(btn, badge, status);
+    const hideArtBtn = document.createElement('button');
+    hideArtBtn.type = 'button';
+    hideArtBtn.className = 'ph-c-hide';
+    hideArtBtn.style.marginLeft = 'auto';
+    hideArtBtn.textContent = '✕ Sembunyikan';
+    hideArtBtn.title = 'Sembunyikan tombol translate agar tampilan normal (klik 🌐 di kanan bawah atau Alt+Shift+T untuk memunculkan lagi)';
+    hideArtBtn.addEventListener('click', () => setTranslateUiHidden(true));
+
+    bar.append(btn, badge, status, hideArtBtn);
     bodyLangWrap.insertAdjacentElement('beforebegin', bar);
 
     let showingTranslated = false;
@@ -3198,6 +3536,7 @@
   function scanChatDomNow() {
     if (!document.body) return;
     injectChatPageStyles();
+    applyTranslateUiVisibility();
     document.querySelectorAll('p[data-testid="chat-msg"], div[data-testid="pm-bubble"]').forEach((el) => {
       processSingleMessageEl(el, false);
     });
@@ -3206,6 +3545,7 @@
       .forEach((inp) => {
         attachComposerToolbar(inp);
       });
+    attachArticleEditorTranslator();
     attachArticleTranslator();
     attachArticleCommentsTranslator();
     annotateTrainingClockOnPage();
@@ -3227,7 +3567,8 @@
         cur.classList?.contains('ph-comments-tr-btn') ||
         cur.classList?.contains('ph-train-eta') ||
         cur.classList?.contains('ph-wf-summary') ||
-        cur.classList?.contains('ph-wf-badge')
+        cur.classList?.contains('ph-wf-badge') ||
+        cur.classList?.contains('ph-editor-tr-bar')
       ) {
         return true;
       }
@@ -3839,11 +4180,17 @@
     }
     .num { font-variant-numeric: tabular-nums; }
 
-    #launcher {
-      pointer-events: auto;
+    #launcher-wrap {
+      pointer-events: none;
       position: fixed;
       right: 16px;
       bottom: 76px;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+    }
+    #launcher, #btn-recall-tr {
+      pointer-events: auto;
       display: inline-flex;
       align-items: center;
       gap: 8px;
@@ -3857,6 +4204,13 @@
       box-shadow: 0 10px 30px rgba(0, 0, 0, 0.48);
       transition: transform .16s ease, border-color .16s ease;
     }
+    #btn-recall-tr {
+      padding: 9px 12px;
+      border-color: rgba(56, 189, 248, 0.55);
+      color: #7dd3fc;
+      font-size: 12px;
+    }
+    #btn-recall-tr:hover { transform: translateY(-2px); border-color: rgba(56, 189, 248, 0.95); color: #e0f2fe; }
     #launcher:hover { transform: translateY(-2px); border-color: rgba(245, 158, 11, 0.95); }
     #launcher .dot {
       width: 8px; height: 8px; border-radius: 50%;
@@ -3867,7 +4221,7 @@
       color: #cbd5e1; font-weight: 600; font-size: 11.5px;
       border-left: 1px solid rgba(148, 163, 184, 0.25); padding-left: 8px;
     }
-    #launcher[hidden], #panel[hidden] { display: none !important; }
+    #launcher[hidden], #btn-recall-tr[hidden], #panel[hidden] { display: none !important; }
 
     #panel {
       pointer-events: auto;
@@ -4753,8 +5107,12 @@
     return `
       <div class="card">
         <div class="card-hd">
-          <span class="card-title">Terjemahan Otomatis Chat &amp; Pesan DM</span>
-          <span class="badge ${state.trAutoEnabled ? 'ok' : ''}">${state.trAutoEnabled ? 'Aktif' : 'Nonaktif'}</span>
+          <span class="card-title">Terjemahan Chat, DM &amp; Artikel</span>
+          <span class="badge ${state.trUiHidden ? 'warn' : state.trAutoEnabled ? 'ok' : ''}">${state.trUiHidden ? 'Sedang Disembunyikan' : state.trAutoEnabled ? 'Aktif' : 'Manual'}</span>
+        </div>
+        <div class="toggle-line" style="margin-bottom:8px;">
+          <span>${state.trUiHidden ? 'Tampilan translate sedang <strong>disembunyikan</strong> (layar normal)' : 'Tampilan tombol &amp; bar translate sedang <strong>ditampilkan</strong>'}</span>
+          <button type="button" class="icon-btn primary" id="btn-toggle-tr-ui">${state.trUiHidden ? '🌐 Tampilkan Lagi' : '👁️ Sembunyikan'}</button>
         </div>
         <label class="toggle-line" style="cursor:pointer;margin-bottom:8px;">
           <span>Terjemahkan otomatis pesan bahasa asing ke <strong>Indonesia</strong></span>
@@ -4775,8 +5133,7 @@
           </div>
         </div>
         <div class="tiny" style="margin-top:8px;">
-          <strong>Cara balas cepat di Chat atau DM (/messages):</strong><br>
-          Ketik <strong>Bahasa Indonesia</strong> di kotak pesan → pilih <strong>Turki / Spanyol / Inggris</strong> di bar atas kotak ketik → klik <strong>Terjemahkan</strong> (atau tekan <strong>Alt + T</strong>).
+          <strong>Shortcut cepat:</strong> <strong>Alt + T</strong> untuk menerjemahkan ketikan di Chat, DM, Komentar, atau Tulis Artikel (<code>/press/new</code>) · <strong>Alt + Shift + T</strong> untuk sembunyikan / munculkan lagi semua tampilan translate.
         </div>
       </div>
 
@@ -4949,11 +5306,14 @@
     tpl.innerHTML = `
       <style>${STYLES}</style>
       <div class="visually-hidden" id="sr-live" aria-live="polite"></div>
-      <button type="button" id="launcher" aria-label="Buka Parlamentum Helper">
-        <span class="dot" id="launcher-dot"></span>
-        <span>Parlamentum Helper</span>
-        <span class="pill-meta num" id="launcher-meta">Memuat…</span>
-      </button>
+      <div id="launcher-wrap">
+        <button type="button" id="btn-recall-tr" title="Munculkan kembali fitur translate di Chat, DM & Artikel (Alt+Shift+T)" hidden>🌐 Tampilkan Translate</button>
+        <button type="button" id="launcher" aria-label="Buka Parlamentum Helper">
+          <span class="dot" id="launcher-dot"></span>
+          <span>Parlamentum Helper</span>
+          <span class="pill-meta num" id="launcher-meta">Memuat…</span>
+        </button>
+      </div>
       <section id="panel" role="region" aria-label="Parlamentum Helper" hidden>
         <header class="hdr">
           <div class="hdr-left">
@@ -4992,10 +5352,24 @@
 
   function bindShellEvents() {
     const launcher = shadowRoot.getElementById('launcher');
+    const recallTrBtn = shadowRoot.getElementById('btn-recall-tr');
     const panel = shadowRoot.getElementById('panel');
     const btnClose = shadowRoot.getElementById('btn-close');
     const btnSync = shadowRoot.getElementById('btn-sync');
     const handle = shadowRoot.getElementById('drag-handle');
+
+    recallTrBtn.addEventListener('click', () => setTranslateUiHidden(false));
+
+    // Global shortcut Alt+Shift+T to hide/recall translate UI anywhere on Parlamentum
+    if (!document.__phGlobalKeyBound) {
+      document.__phGlobalKeyBound = true;
+      document.addEventListener('keydown', (e) => {
+        if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && String(e.key || '').toLowerCase() === 't') {
+          e.preventDefault();
+          setTranslateUiHidden(!state.trUiHidden);
+        }
+      });
+    }
 
     launcher.addEventListener('click', () => {
       state.open = true;
@@ -5201,6 +5575,8 @@
         state.customEnergyValue = Core.toNum(btn.dataset.presetEnergy, 12500);
         savePrefs({ customEnergyValue: state.customEnergyValue });
         renderUI();
+      } else if (btn.id === 'btn-toggle-tr-ui') {
+        setTranslateUiHidden(!state.trUiHidden);
       } else if (btn.id === 'btn-rescan-chat') {
         document.querySelectorAll('p[data-testid="chat-msg"], div[data-testid="pm-bubble"]').forEach((m) => {
           delete m.dataset.phTrText;
@@ -5301,6 +5677,7 @@
     if (!shadowRoot) return;
     const s = buildSnapshot();
     const launcher = shadowRoot.getElementById('launcher');
+    const recallTrBtn = shadowRoot.getElementById('btn-recall-tr');
     const launcherDot = shadowRoot.getElementById('launcher-dot');
     const launcherMeta = shadowRoot.getElementById('launcher-meta');
     const panel = shadowRoot.getElementById('panel');
@@ -5311,6 +5688,7 @@
     const footStatus = shadowRoot.getElementById('foot-status');
 
     launcher.hidden = state.open;
+    recallTrBtn.hidden = !state.trUiHidden || state.open;
     panel.hidden = !state.open;
 
     launcherDot.classList.toggle('warn', !s.hasData || s.workEnergyToday > s.threshold);
