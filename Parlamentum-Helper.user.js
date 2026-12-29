@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Parlamentum Helper — Hitung Hasil, Untung, Serangan & Terjemah Chat
 // @namespace    https://posnew.com/tools
-// @version      1.9.0
+// @version      1.9.1
 // @description  Alat bantu real-time untuk Parlamentum.org (Bahasa Indonesia simpel & jelas): hitung hasil Besi & Senjata T1 + batas aman Minuman Energi jaga margin 20% konservatif, penasihat harga & arus kas berbasis aset dagangan Pasar Global + kewajiban upgrade pabrik (EXP live) + jadwal latihan & tidur WIB + 1-klik kalender (.ics) & pengingat bunyi, analisis untung/rugi pegawai, kalkulator serangan, terjemahan 1-klik artikel pers (Alt+T), chat & DM (/messages).
 // @author       Ikhsan Radiansyah (PosNew Hub)
 // @match        https://parlamentum.org/*
@@ -574,13 +574,13 @@
         `SUMMARY:${escIcs(ev.title)}`,
         `DESCRIPTION:${escIcs(ev.description || '')}`,
         'BEGIN:VALARM',
-        'ACTION:DISPLAY',
-        'TRIGGER:-PT2M',
+        'ACTION:AUDIO',
+        'TRIGGER;RELATED=START:PT0S',
         `DESCRIPTION:${escIcs(ev.title)}`,
         'END:VALARM',
         'BEGIN:VALARM',
         'ACTION:DISPLAY',
-        'TRIGGER:PT0M',
+        'TRIGGER;RELATED=START:PT0S',
         `DESCRIPTION:${escIcs(ev.title)}`,
         'END:VALARM',
         'END:VEVENT'
@@ -2206,7 +2206,7 @@
   pageWin.__PARLAMENTUM_HELPER_LOADED__ = true;
 
   const Core = (typeof globalThis !== 'undefined' && globalThis.ParlamentumHelperCore) || window.ParlamentumHelperCore;
-  const VERSION = '1.9.0';
+  const VERSION = '1.9.1';
   const STORAGE_KEY = 'parlamentum_helper_prefs_v1';
   const HEADERS_KEY = 'parlamentum_helper_auth_hdrs_v2';
   const TR_CACHE_KEY = 'parlamentum_helper_tr_cache_v1';
@@ -5808,8 +5808,8 @@
           <tbody>${timelineRows}</tbody>
         </table>
         <div class="chip-row" style="margin-top:8px;">
-          <button type="button" class="chip" id="btn-export-ics" title="Unduh jadwal ke aplikasi Kalender HP / Google Calendar (dengan alarm 2 menit sebelum selesai)">📅 Simpan ke Kalender (.ics)</button>
-          <button type="button" class="chip ${state.trainNotifyEnabled ? 'active' : ''}" id="btn-toggle-train-notif" title="Bunyi & notifikasi browser saat tab terbuka 2 menit sebelum latihan selesai">🔔 Pengingat Tab: ${state.trainNotifyEnabled ? 'Aktif' : 'Mati'}</button>
+          <button type="button" class="chip" id="btn-export-ics" title="Unduh jadwal ke aplikasi Kalender HP / Google Calendar (alarm tepat waktu selesai)">📅 Simpan ke Kalender (.ics)</button>
+          <button type="button" class="chip ${state.trainNotifyEnabled ? 'active' : ''}" id="btn-toggle-train-notif" title="Bunyi & notifikasi browser saat tab terbuka tepat ketika latihan selesai">🔔 Pengingat Tab: ${state.trainNotifyEnabled ? 'Aktif' : 'Mati'}</button>
           <button type="button" class="chip" id="btn-test-chime" title="Tes suara pengingat (menggunakan volume Media)">🔊 Tes Bunyi</button>
         </div>
         ${trapHtml}
@@ -6707,16 +6707,7 @@
     const snap = buildSnapshot();
     const nextStep = snap.trainingPlan?.bestPlan?.firstStep;
     const nextHint = nextStep ? ` Lanjut klik: ${nextStep.label} Lv ${nextStep.targetLv} (${nextStep.costGold} Emas).` : '';
-    if (remSec <= 120 && remSec > 10) {
-      const k2 = `pre-${training.endsAtMs}`;
-      if (lastNotifKey !== k2) {
-        lastNotifKey = k2;
-        sendTrainingNotification(
-          `⏰ 2 menit lagi: ${training.label} Lv ${training.targetLv} selesai!`,
-          `Siap-siap buka Parlamentum.${nextHint}`
-        );
-      }
-    } else if (remSec <= 2 && remSec >= -15) {
+    if (remSec <= 2 && remSec >= -15) {
       const k0 = `done-${training.endsAtMs}`;
       if (lastNotifKey !== k0) {
         lastNotifKey = k0;
