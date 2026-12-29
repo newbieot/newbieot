@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Parlamentum Helper — ED, Produksi, Profit, Serangan & Translate Chat
 // @namespace    https://posnew.com/tools
-// @version      1.2.0
+// @version      1.2.1
 // @description  HUD real-time & 100% dinamis untuk Parlamentum.org: simulasi Energy Drink & lembur 12.500+, produksi pabrik RAW/T1, kalkulator Profit & Margin (HPP ED vs Global Market/Lokal/Bank Dunia + pajak negara + rekomendasi harga), monitor gudang & listing, radar countdown, kalkulator ROI upgrade, damage serangan, serta translasi otomatis per pesan chat non-ID/EN & translasi ketikan Indonesia ke Turki/Spanyol/Inggris.
 // @author       Ikhsan Radiansyah (PosNew Hub)
 // @match        https://parlamentum.org/*
@@ -1223,7 +1223,7 @@
   pageWin.__PARLAMENTUM_HELPER_LOADED__ = true;
 
   const Core = (typeof globalThis !== 'undefined' && globalThis.ParlamentumHelperCore) || window.ParlamentumHelperCore;
-  const VERSION = '1.2.0';
+  const VERSION = '1.2.1';
   const STORAGE_KEY = 'parlamentum_helper_prefs_v1';
   const HEADERS_KEY = 'parlamentum_helper_auth_hdrs_v1';
   const TR_CACHE_KEY = 'parlamentum_helper_tr_cache_v1';
@@ -1300,8 +1300,24 @@
     } catch (_) {}
   }
 
-  // ---- Captured Auth Headers (`x-device-id`, `x-fp`) ----
+  // ---- Captured Auth Headers (`x-device-id`, `x-fp`) — Firefox Xray & Chrome Safe ----
   const authHeaders = {};
+
+  function unwrapObj(obj) {
+    try {
+      return obj && typeof obj === 'object' && obj.wrappedJSObject ? obj.wrappedJSObject : obj;
+    } catch (_) {
+      return obj;
+    }
+  }
+
+  function clearStoredHeaders() {
+    delete authHeaders['x-device-id'];
+    delete authHeaders['x-fp'];
+    try {
+      sessionStorage.removeItem(HEADERS_KEY);
+    } catch (_) {}
+  }
 
   function loadStoredHeaders() {
     try {
@@ -1312,17 +1328,19 @@
         if (parsed['x-fp']) authHeaders['x-fp'] = parsed['x-fp'];
       }
     } catch (_) {}
+    // Only read from localStorage when key explicitly indicates device id or fingerprint
     if (!authHeaders['x-device-id'] || !authHeaders['x-fp']) {
       try {
-        for (let i = 0; i < localStorage.length; i++) {
-          const k = localStorage.key(i) || '';
-          const v = localStorage.getItem(k) || '';
+        const ls = pageWin.localStorage || localStorage;
+        for (let i = 0; i < ls.length; i++) {
+          const k = ls.key(i) || '';
+          const v = ls.getItem(k) || '';
           const cleanV = v.replace(/^"|"$/g, '').trim();
-          if (!authHeaders['x-device-id'] && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanV)) {
-            if (/device/i.test(k) || k.length < 30) authHeaders['x-device-id'] = cleanV;
+          if (!authHeaders['x-device-id'] && /device/i.test(k) && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanV)) {
+            authHeaders['x-device-id'] = cleanV;
           }
-          if (!authHeaders['x-fp'] && /^[0-9a-f]{64}$/i.test(cleanV)) {
-            if (/fp|finger/i.test(k) || k.length < 30) authHeaders['x-fp'] = cleanV;
+          if (!authHeaders['x-fp'] && /(?:^|[_-])fp(?:$|[_-])|finger/i.test(k) && /^[0-9a-f]{64}$/i.test(cleanV)) {
+            authHeaders['x-fp'] = cleanV;
           }
         }
       } catch (_) {}
@@ -1331,10 +1349,11 @@
 
   function rememberHeader(name, val) {
     if (!name || !val) return;
-    const k = String(name).toLowerCase();
+    const k = String(name).toLowerCase().trim();
     if (k === 'x-device-id' || k === 'x-fp') {
-      if (authHeaders[k] !== val) {
-        authHeaders[k] = String(val);
+      const sVal = String(val).trim();
+      if (sVal && authHeaders[k] !== sVal) {
+        authHeaders[k] = sVal;
         try {
           sessionStorage.setItem(HEADERS_KEY, JSON.stringify(authHeaders));
         } catch (_) {}
@@ -1344,17 +1363,42 @@
 
   function sniffHeadersFromObject(hdrs) {
     if (!hdrs) return;
-    try {
-      if (typeof hdrs.forEach === 'function') {
-        hdrs.forEach((v, k) => rememberHeader(k, v));
-      } else if (Array.isArray(hdrs)) {
-        for (const pair of hdrs) {
-          if (Array.isArray(pair) && pair.length >= 2) rememberHeader(pair[0], pair[1]);
+    const targets = [hdrs];
+    const unwrapped = unwrapObj(hdrs);
+    if (unwrapped && unwrapped !== hdrs) targets.push(unwrapped);
+
+    for (const h of targets) {
+      try {
+        if (typeof h.get === 'function') {
+          const d = h.get('x-device-id');
+          const f = h.get('x-fp');
+          if (d) rememberHeader('x-device-id', d);
+          if (f) rememberHeader('x-fp', f);
         }
-      } else if (typeof hdrs === 'object') {
-        for (const [k, v] of Object.entries(hdrs)) rememberHeader(k, v);
-      }
-    } catch (_) {}
+      } catch (_) {}
+      try {
+        if (typeof h.forEach === 'function') {
+          h.forEach((v, k) => rememberHeader(k, v));
+        }
+      } catch (_) {}
+      try {
+        if (Array.isArray(h)) {
+          for (let i = 0; i < h.length; i++) {
+            const pair = h[i];
+            if (pair && pair.length >= 2) rememberHeader(pair[0], pair[1]);
+          }
+        } else if (typeof h === 'object') {
+          // Direct property lookup works reliably across Firefox Xray & unwrapped objects
+          const keys = ['x-device-id', 'X-Device-Id', 'X-DEVICE-ID', 'x-fp', 'X-Fp', 'X-FP'];
+          for (const k of keys) {
+            if (h[k]) rememberHeader(k, h[k]);
+          }
+          for (const k of Object.keys(h)) {
+            rememberHeader(k, h[k]);
+          }
+        }
+      } catch (_) {}
+    }
   }
 
   loadStoredHeaders();
@@ -1537,24 +1581,42 @@
     scheduleRender();
   }
 
-  // ---- Intercept pageWin.fetch & XHR (Cross-browser Chrome/Edge/Firefox safe) ----
+  // ---- Intercept pageWin.fetch & XHR (Cross-browser Chrome/Edge/Firefox Xray safe) ----
   const origFetch = pageWin.fetch.bind(pageWin);
   let pendingAutoSyncAfterCapture = false;
+  let authSyncDebounce = null;
 
   function patchedFetchImpl(input, init) {
     let urlStr = '';
     try {
-      if (typeof input === 'string') urlStr = input;
-      else if (input && typeof input.href === 'string') urlStr = input.href;
-      else if (input && typeof input.url === 'string') urlStr = input.url;
+      const rawInput = unwrapObj(input);
+      const rawInit = unwrapObj(init);
+      if (typeof rawInput === 'string') urlStr = rawInput;
+      else if (rawInput && typeof rawInput.href === 'string') urlStr = rawInput.href;
+      else if (rawInput && typeof rawInput.url === 'string') urlStr = rawInput.url;
 
-      const hadAuth = Boolean(authHeaders['x-device-id'] && authHeaders['x-fp']);
+      const prevDev = authHeaders['x-device-id'] || '';
+      const prevFp = authHeaders['x-fp'] || '';
       if (input && typeof input === 'object' && input.headers) sniffHeadersFromObject(input.headers);
+      if (rawInput && typeof rawInput === 'object' && rawInput.headers) sniffHeadersFromObject(rawInput.headers);
       if (init && init.headers) sniffHeadersFromObject(init.headers);
+      if (rawInit && rawInit.headers) sniffHeadersFromObject(rawInit.headers);
+
       const hasAuthNow = Boolean(authHeaders['x-device-id'] && authHeaders['x-fp']);
-      if (!hadAuth && hasAuthNow && pendingAutoSyncAfterCapture) {
+      const headersChanged =
+        authHeaders['x-device-id'] !== prevDev || authHeaders['x-fp'] !== prevFp;
+      if (hasAuthNow && (pendingAutoSyncAfterCapture || headersChanged || state.companies.length === 0)) {
         pendingAutoSyncAfterCapture = false;
-        setTimeout(() => syncAllLive(false), 300);
+        if (headersChanged || state.companies.length === 0) {
+          if (!authSyncDebounce) {
+            authSyncDebounce = setTimeout(() => {
+              authSyncDebounce = null;
+              if (!state.syncing && (state.companies.length === 0 || Object.keys(state.globalBook).length === 0)) {
+                syncAllLive(false);
+              }
+            }, 600);
+          }
+        }
       }
     } catch (_) {}
 
@@ -1562,7 +1624,9 @@
     try {
       const parsedUrl = new URL(urlStr, pageWin.location.origin);
       if (parsedUrl.origin === pageWin.location.origin && parsedUrl.pathname.startsWith('/api/')) {
-        const method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+        const rawInit = unwrapObj(init);
+        const rawInput = unwrapObj(input);
+        const method = String((rawInit && rawInit.method) || (rawInput && rawInput.method) || 'GET').toUpperCase();
         if (method === 'GET') {
           promise
             .then((res) => {
@@ -1572,7 +1636,7 @@
               return res
                 .clone()
                 .json()
-                .then((json) => ingestApiResponse(parsedUrl.pathname, json))
+                .then((json) => ingestApiResponse(parsedUrl.pathname, unwrapObj(json)))
                 .catch(() => {});
             })
             .catch(() => {});
@@ -1610,13 +1674,35 @@
     if (authHeaders['x-device-id']) headers['x-device-id'] = authHeaders['x-device-id'];
     if (authHeaders['x-fp']) headers['x-fp'] = authHeaders['x-fp'];
 
-    const res = await origFetch(path, {
+    const reqOpts = {
       method: 'GET',
       credentials: 'include',
       headers
-    });
+    };
+
+    // Critical for Firefox Violentmonkey/Tampermonkey Xray Vision:
+    // Passing a sandbox object directly to unsafeWindow.fetch drops headers/credentials!
+    // Use cloneInto(reqOpts, pageWin) when available, and fall back to sandbox window.fetch if 401/Xray error.
+    let res;
+    try {
+      if (typeof cloneInto === 'function' && pageWin !== window) {
+        res = await origFetch(path, cloneInto(reqOpts, pageWin));
+      } else {
+        res = await origFetch(path, reqOpts);
+      }
+    } catch (_) {
+      res = await window.fetch(path, reqOpts);
+    }
+
+    if (res && (res.status === 401 || res.status === 403) && window.fetch && pageWin !== window) {
+      try {
+        const retryRes = await window.fetch(path, reqOpts);
+        if (retryRes && retryRes.ok) res = retryRes;
+      } catch (_) {}
+    }
+
     if (!res.ok) throw new Error(`HTTP ${res.status} (${path})`);
-    const json = await res.json();
+    const json = unwrapObj(await res.json());
     ingestApiResponse(path.split('?')[0], json);
     return json;
   }
@@ -2028,19 +2114,27 @@
     if (!form || !form.parentElement) return;
     inputEl.dataset.phComposerBound = '1';
 
-    // Ensure toolbar always sits cleanly ABOVE the input form even inside flex-row wrappers
-    try {
-      const parentStyle = window.getComputedStyle(form.parentElement);
-      if (parentStyle.display.includes('flex') && parentStyle.flexDirection === 'row') {
-        form.parentElement.style.flexWrap = 'wrap';
-      }
-    } catch (_) {}
-
     let lastOriginalText = '';
     const bar = document.createElement('div');
     bar.className = 'ph-composer-bar';
     bar.style.width = '100%';
-    bar.style.flexBasis = '100%';
+    bar.style.boxSizing = 'border-box';
+
+    // CRITICAL: Never apply flex-basis: 100% inside a flex-column container (that stretches height 100% and crushes chat messages!).
+    // Only use flex-basis: 100% when the parent is a horizontal flex-row.
+    try {
+      const parentStyle = window.getComputedStyle(form.parentElement);
+      const isFlexRow =
+        parentStyle.display.includes('flex') && String(parentStyle.flexDirection || '').startsWith('row');
+      if (isFlexRow) {
+        form.parentElement.style.flexWrap = 'wrap';
+        bar.style.flex = '0 0 100%';
+      } else {
+        bar.style.flex = '0 0 auto';
+      }
+    } catch (_) {
+      bar.style.flex = '0 0 auto';
+    }
 
     const quickLangs = [
       { code: 'tr', label: 'TR 🇹🇷' },
@@ -2270,11 +2364,17 @@
         apiGet('/api/market')
       ];
       const results = await Promise.allSettled(tasks);
-      const anyAuthFail = results.some(
+      const failedAuth = results.filter(
         (r) => r.status === 'rejected' && /HTTP 401|HTTP 403/.test(String(r.reason))
       );
-      if (anyAuthFail) {
-        state.lastError = 'Sesi belum terautentikasi / header kadaluwarsa — muat ulang halaman Parlamentum.';
+      if (failedAuth.length > 0) {
+        // Clear potentially stale cached headers so the next game fetch refreshes them cleanly
+        if (failedAuth.length >= 3) {
+          clearStoredHeaders();
+          pendingAutoSyncAfterCapture = true;
+        }
+        const sampleErr = String(failedAuth[0].reason?.message || failedAuth[0].reason || '');
+        state.lastError = `Autentikasi API tertolak (${sampleErr}) — klik menu/refresh 1× di Parlamentum lalu tekan ↻ Sync.`;
       }
 
       const slugsToFetch = new Set();
@@ -3890,6 +3990,10 @@
           }</span>
         </div>
         <div class="chip-row" style="margin-bottom:8px;">${badges}</div>
+        <div class="tiny num" style="margin-bottom:8px;">
+          x-device-id: <strong>${authHeaders['x-device-id'] ? esc(authHeaders['x-device-id'].slice(0, 8) + '…') : 'belum tertangkap'}</strong> ·
+          x-fp: <strong>${authHeaders['x-fp'] ? esc(authHeaders['x-fp'].slice(0, 8) + '…') : 'belum tertangkap'}</strong>
+        </div>
         <div class="row">
           <div class="field">
             <label for="sel-refresh">Auto-Refresh Live (saat panel terbuka)</label>
