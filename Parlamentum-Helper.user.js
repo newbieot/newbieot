@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Parlamentum Helper — Hitung Hasil, Untung, Serangan & Terjemah Chat
 // @namespace    https://posnew.com/tools
-// @version      1.8.0
-// @description  Alat bantu real-time untuk Parlamentum.org (Bahasa Indonesia simpel & jelas): hitung hasil Besi & Senjata T1 dari Minuman Energi (termasuk lembur 12.500+), penasihat harga & arus kas berbasis aset dagangan Pasar Global + kewajiban upgrade pabrik (EXP live) + anti-latihan putus & jadwal tidur WIB, analisis untung/rugi pegawai, kalkulator serangan, terjemahan 1-klik artikel pers (Alt+T), chat & DM (/messages).
+// @version      1.9.0
+// @description  Alat bantu real-time untuk Parlamentum.org (Bahasa Indonesia simpel & jelas): hitung hasil Besi & Senjata T1 + batas aman Minuman Energi jaga margin 20% konservatif, penasihat harga & arus kas berbasis aset dagangan Pasar Global + kewajiban upgrade pabrik (EXP live) + jadwal latihan & tidur WIB + 1-klik kalender (.ics) & pengingat bunyi, analisis untung/rugi pegawai, kalkulator serangan, terjemahan 1-klik artikel pers (Alt+T), chat & DM (/messages).
 // @author       Ikhsan Radiansyah (PosNew Hub)
 // @match        https://parlamentum.org/*
 // @downloadURL  https://posnew.com/Parlamentum-Helper.user.js
@@ -510,6 +510,86 @@
     return Math.floor(f + k * (rev / cost - 1));
   }
 
+  /**
+   * Computes max daily energy E such that marginal shift profit margin stays >= minMarginPct%.
+   * At energy E > F: rev(E) = rev100 * K / (K + E - F) >= cost / (1 - m)
+   * => E_stop(m) = F + K * (rev100 * (1 - m) / cost - 1)
+   */
+  function calcOvertimeMarginEnergy(revPer1EAt100, edCostGold, minMarginPct, threshold, scale) {
+    const rev = toNum(revPer1EAt100, 0);
+    const cost = toNum(edCostGold, 0.1);
+    const m = Math.max(0, Math.min(0.95, toNum(minMarginPct, 20) / 100));
+    if (cost <= 0) return Infinity;
+    const reqRev = cost / (1 - m);
+    if (rev < reqRev) return 0;
+    const f = Math.max(1, toNum(threshold, 12500));
+    const k = Math.max(1, toNum(scale, 6250));
+    return Math.floor(f + k * (rev / reqRev - 1));
+  }
+
+  /**
+   * Builds RFC 5545 .ics calendar content for training completion & scheduled clicks
+   * with 2-minute early & on-time VALARM reminders.
+   */
+  function buildTrainingIcsCalendar(events) {
+    const pad2 = (n) => String(n).padStart(2, '0');
+    const fmtUtc = (ms) => {
+      const d = new Date(ms);
+      return (
+        d.getUTCFullYear() +
+        pad2(d.getUTCMonth() + 1) +
+        pad2(d.getUTCDate()) +
+        'T' +
+        pad2(d.getUTCHours()) +
+        pad2(d.getUTCMinutes()) +
+        pad2(d.getUTCSeconds()) +
+        'Z'
+      );
+    };
+    const escIcs = (s) =>
+      String(s || '')
+        .replace(/\\/g, '\\\\')
+        .replace(/;/g, '\\;')
+        .replace(/,/g, '\\,')
+        .replace(/\r?\n/g, '\\n');
+    const stamp = fmtUtc(Date.now());
+    const lines = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//Parlamentum Helper//Training Schedule//ID',
+      'CALSCALE:GREGORIAN',
+      'METHOD:PUBLISH'
+    ];
+    const list = Array.isArray(events) ? events : [];
+    for (let i = 0; i < list.length; i++) {
+      const ev = list[i];
+      if (!ev || !Number.isFinite(ev.startMs)) continue;
+      const endMs = Number.isFinite(ev.endMs) ? ev.endMs : ev.startMs + 10 * 60000;
+      lines.push(
+        'BEGIN:VEVENT',
+        `UID:ph-train-${Math.round(ev.startMs)}-${i}@parlamentum-helper`,
+        `DTSTAMP:${stamp}`,
+        `DTSTART:${fmtUtc(ev.startMs)}`,
+        `DTEND:${fmtUtc(endMs)}`,
+        `SUMMARY:${escIcs(ev.title)}`,
+        `DESCRIPTION:${escIcs(ev.description || '')}`,
+        'BEGIN:VALARM',
+        'ACTION:DISPLAY',
+        'TRIGGER:-PT2M',
+        `DESCRIPTION:${escIcs(ev.title)}`,
+        'END:VALARM',
+        'BEGIN:VALARM',
+        'ACTION:DISPLAY',
+        'TRIGGER:PT0M',
+        `DESCRIPTION:${escIcs(ev.title)}`,
+        'END:VALARM',
+        'END:VEVENT'
+      );
+    }
+    lines.push('END:VCALENDAR');
+    return lines.join('\r\n') + '\r\n';
+  }
+
   function calcEconomics(opts) {
     const edCostGold = Math.max(0, toNum(opts.edCostGold, 0.1));
     const rawRate = opts.rawRate;
@@ -527,6 +607,8 @@
     const fxLocalPerGold = Math.max(0, toNum(opts.fxLocalPerGold, 0));
     const targetMode = opts.targetMode === 'roi' ? 'roi' : 'margin';
     const targetPct = Math.max(0, toNum(opts.targetPct ?? opts.targetMarginPct, 35));
+    const minOvertimeMarginPct = Math.max(0, Math.min(90, toNum(opts.minOvertimeMarginPct, 20)));
+    const curMarginalEff = Math.max(0.01, Math.min(1, toNum(opts.curMarginalEff, 1)));
     const threshold = toNum(opts.threshold, 12500);
     const scale = toNum(opts.scale, 6250);
 
@@ -575,6 +657,37 @@
       threshold,
       scale
     );
+
+    // Conservative overtime guard keeping >= minOvertimeMarginPct (default 20%) across RAW vs Integrated MFG
+    const rawMarginStopE = calcOvertimeMarginEnergy(
+      rawRevPer1EAt100,
+      edCostGold,
+      minOvertimeMarginPct,
+      threshold,
+      scale
+    );
+    const mfgMarginStopE = calcOvertimeMarginEnergy(
+      integratedRevPer1EAt100,
+      edCostGold,
+      minOvertimeMarginPct,
+      threshold,
+      scale
+    );
+    const hasBothChains = Boolean(rawRate && mfgRate && rawMarketPrice > 0 && mfgMarketPrice > 0 && opts.chainCompatible !== false);
+    const conservativeMarginStopE = hasBothChains
+      ? Math.min(rawMarginStopE, mfgMarginStopE)
+      : rawMarginStopE;
+    const conservativeBreakEvenE = hasBothChains
+      ? Math.min(rawOvertimeStopE, integratedOvertimeStopE)
+      : rawOvertimeStopE;
+    const conservativeLimiter = hasBothChains && mfgMarginStopE < rawMarginStopE ? 'INTEGRATED' : 'RAW';
+    const curRawRev = rawRevPer1EAt100 * curMarginalEff;
+    const curMfgRev = integratedRevPer1EAt100 * curMarginalEff;
+    const curRawMarginAtShift = curRawRev > 0 ? calcMarginPct(curRawRev - edCostGold, curRawRev) : 0;
+    const curMfgMarginAtShift = curMfgRev > 0 ? calcMarginPct(curMfgRev - edCostGold, curMfgRev) : 0;
+    const curConservativeMarginPct = hasBothChains
+      ? Math.min(curRawMarginAtShift, curMfgMarginAtShift)
+      : curRawMarginAtShift;
 
     // 3) Buy RAW from Global Market -> Craft MFG with ED -> Sell MFG
     const marketRawBuyCost = rawPerMfg * rawMarketPrice * (1 + importTaxRate);
@@ -660,6 +773,18 @@
       targetMode,
       targetPct,
       bestPrimary,
+      overtimeGuard: {
+        minMarginPct: minOvertimeMarginPct,
+        rawMarginStopE,
+        mfgMarginStopE,
+        conservativeMarginStopE,
+        conservativeBreakEvenE,
+        conservativeLimiter,
+        hasBothChains,
+        curRawMarginAtShift,
+        curMfgMarginAtShift,
+        curConservativeMarginPct
+      },
       raw: {
         netPer1E: rawNetPer1E,
         hppPerUnit: rawHppPerUnit,
@@ -2041,6 +2166,8 @@
     calcMarginPct,
     calcRoiPct,
     calcOvertimeBreakEvenEnergy,
+    calcOvertimeMarginEnergy,
+    buildTrainingIcsCalendar,
     calcEconomics,
     simulateIntegratedChain,
     calcUpgradeImpact,
@@ -2079,7 +2206,7 @@
   pageWin.__PARLAMENTUM_HELPER_LOADED__ = true;
 
   const Core = (typeof globalThis !== 'undefined' && globalThis.ParlamentumHelperCore) || window.ParlamentumHelperCore;
-  const VERSION = '1.8.0';
+  const VERSION = '1.9.0';
   const STORAGE_KEY = 'parlamentum_helper_prefs_v1';
   const HEADERS_KEY = 'parlamentum_helper_auth_hdrs_v2';
   const TR_CACHE_KEY = 'parlamentum_helper_tr_cache_v1';
@@ -2397,6 +2524,8 @@
     allowNightEdu: prefs.allowNightEdu !== undefined ? Boolean(prefs.allowNightEdu) : true,
     trainDayFocus: prefs.trainDayFocus || 'auto', // 'auto' | 'strength_first' | 'economy_first' | 'anti_idle'
     includeFactoryUpgrade: prefs.includeFactoryUpgrade !== undefined ? Boolean(prefs.includeFactoryUpgrade) : true,
+    minOvertimeMarginPct: Core.toNum(prefs.minOvertimeMarginPct, 20),
+    trainNotifyEnabled: Boolean(prefs.trainNotifyEnabled),
     domScrapedDrinks: Core.toNum(prefs.lastKnownDrinks, null),
     domScrapedLocalBalance: Core.toNum(prefs.lastKnownLocalBalance, null),
     endpointStatus: {},
@@ -4671,9 +4800,14 @@
       fxLocalPerGold: state.localAndFx.bestLocalPerGold,
       targetMode: 'margin',
       targetPct: state.targetPct,
+      minOvertimeMarginPct: state.minOvertimeMarginPct,
+      curMarginalEff,
       threshold,
       scale
     });
+
+    const conservativeStopE = econ.overtimeGuard?.conservativeMarginStopE || 0;
+    const simSafeMargin = runSim(rawRate, workEnergyToday, Math.max(0, conservativeStopE - workEnergyToday));
 
     const rawProducedStock = Core.toNum(rawCompany?.producedStock, 0);
     const rawOutputCap = rawRate?.storageCaps?.outputCap || 1;
@@ -4950,6 +5084,7 @@
         fullFreshCap: simFullFreshCap,
         allEd: simAllEd,
         custom: simCustom,
+        safeMargin: simSafeMargin,
         chainFullCap,
         chainAllEd
       },
@@ -5313,6 +5448,14 @@
         sim: s.sims.allEd
       },
       {
+        title: `Batas aman margin ≥${fmtInt(state.minOvertimeMarginPct)}% (${fmtInt(s.econ.overtimeGuard.conservativeMarginStopE)} E)`,
+        sub:
+          s.econ.overtimeGuard.conservativeMarginStopE > s.workEnergyToday
+            ? `Sisa kuota aman +${fmtInt(s.econ.overtimeGuard.conservativeMarginStopE - s.workEnergyToday)} minuman (konservatif)`
+            : `Hari ini sudah mencapai / melewati batas margin ${fmtInt(state.minOvertimeMarginPct)}%`,
+        sim: s.sims.safeMargin
+      },
+      {
         title: `Sampai target ${fmtInt(state.customEnergyValue)} energi`,
         sub:
           s.sims.custom.overtimeEnergyUsed > 0
@@ -5347,22 +5490,71 @@
       })
       .join('');
 
-    const stopE = s.econ.raw.overtimeStopE;
-    const stopChainE = s.econ.integrated.overtimeStopE;
+    const og = s.econ.overtimeGuard;
+    const consStop = og.conservativeMarginStopE;
+    const consBe = og.conservativeBreakEvenE;
+    const remainSafeEd = Math.max(0, consStop - s.workEnergyToday);
+    const remainSafeShifts = Math.ceil(remainSafeEd / Math.max(1, s.energyMax));
+    const ogCls =
+      consBe <= 0 || s.workEnergyToday > consBe
+        ? 'bad'
+        : consStop <= 0 || s.workEnergyToday > consStop
+        ? ''
+        : 'ok';
+    const limiterText =
+      og.hasBothChains
+        ? og.conservativeLimiter === 'INTEGRATED'
+          ? `patokan paling ketat: olah ${esc(mfgItemName)}`
+          : `patokan paling ketat: jual ${esc(rawItemName)}`
+        : `patokan: jual ${esc(rawItemName)}`;
+
     const stopAdvice =
       s.rawPriceGold > 0
-        ? stopE > 0
-          ? `<div class="callout ${s.workEnergyToday > stopE ? 'bad' : 'info'}">
-              <strong>💡 Saran Batas Lembur (Modal ${fmtEmas(state.edCostGold)} / Minuman Energi):</strong><br>
-              • Kalau jual ${esc(rawItemName)} (${fmtEmas(s.rawPriceGold)}): masih untung sampai <strong class="num">${fmtInt(stopE)} energi/hari</strong>.<br>
+        ? `<div class="card">
+            <div class="card-hd">
+              <span class="card-title">🛡️ Batas Aman Minuman Energi (Anti-Minus)</span>
+              <span class="badge ${ogCls === 'ok' ? 'ok' : ogCls === 'bad' ? 'bad' : 'warn'} num">${
+                s.workEnergyToday > consBe && consBe > 0
+                  ? '🚨 STOP! Sudah Minus'
+                  : s.workEnergyToday > consStop && consStop > 0
+                  ? `⚠️ Lewat Margin ${fmtInt(og.minMarginPct)}%`
+                  : consStop > 0
+                  ? `✓ Aman (+${fmtInt(remainSafeEd)} kaleng)`
+                  : '⚠️ Harga di bawah target'
+              }</span>
+            </div>
+            <div class="row" style="margin-bottom:8px;">
+              <div class="field" style="flex:0 0 155px;">
+                <label for="inp-min-ot-margin">Jaga Margin Min (%)</label>
+                <input id="inp-min-ot-margin" type="number" min="0" max="80" step="5" value="${esc(state.minOvertimeMarginPct)}">
+              </div>
+              <div class="kpi" style="flex:1 1 180px;">
+                <div class="kpi-label">Stop Aman Konservatif (${esc(limiterText)})</div>
+                <div class="kpi-val num ${ogCls === 'ok' ? 'pos' : ogCls === 'bad' ? 'neg' : 'warn-txt'}">${consStop > 0 ? `${fmtInt(consStop)} energi/hari` : 'Tahan dulu (< target)'}</div>
+                <div class="kpi-sub">${
+                  consStop > s.workEnergyToday
+                    ? `Sisa kuota aman hari ini: +${fmtInt(remainSafeEd)} kaleng (~${fmtInt(remainSafeShifts)}× kerja)`
+                    : consStop > 0
+                    ? `Margin shift sekarang: ${fmtDec(og.curConservativeMarginPct, 1)}% · Impas 0%: ${fmtInt(consBe)} E`
+                    : `Margin 100% sekarang: ${fmtDec(og.curConservativeMarginPct, 1)}%`
+                }</div>
+              </div>
+            </div>
+            <div class="callout ${ogCls}">
               ${
-                mfgRate && s.mfgPriceGold > 0 && stopChainE > 0
-                  ? `• Kalau diolah jadi ${esc(mfgItemName)} (${fmtEmas(s.mfgPriceGold)}): masih untung sampai <strong class="num">${fmtInt(stopChainE)} energi/hari</strong>.`
-                  : ''
+                consStop > 0
+                  ? `<strong>Jaga margin tiap shift ≥ ${fmtInt(og.minMarginPct)}% (Modal ${fmtEmas(state.edCostGold)} / minuman):</strong><br>
+                     • Jual ${esc(rawItemName)} (${fmtEmas(s.rawPriceGold)}): aman s/d <strong class="num">${fmtInt(og.rawMarginStopE)} E</strong> (impas ${fmtInt(s.econ.raw.overtimeStopE)} E).<br>
+                     ${
+                       og.hasBothChains
+                         ? `• Olah jadi ${esc(mfgItemName)} (${fmtEmas(s.mfgPriceGold)}): aman s/d <strong class="num">${fmtInt(og.mfgMarginStopE)} E</strong> (impas ${fmtInt(s.econ.integrated.overtimeStopE)} E).<br>`
+                         : ''
+                     }
+                     • <strong>Saran paling aman:</strong> berhenti minum di <strong class="num">${fmtInt(consStop)} energi/hari</strong> — di titik ini shift terakhirmu tetap untung minimal <strong>${fmtInt(og.minMarginPct)}%</strong> baik jual ${esc(rawItemName)} maupun ${esc(mfgItemName)}!`
+                  : `<strong>Perhatian:</strong> Harga saat ini menghasilkan margin <strong>${fmtDec(og.curConservativeMarginPct, 1)}%</strong> (di bawah target aman ${fmtInt(og.minMarginPct)}%). Batas impas 0% di <strong class="num">${fmtInt(consBe)} energi/hari</strong>.`
               }
-              <div class="tiny" style="color:inherit;opacity:.88;margin-top:2px;">Lewat batas tersebut, biaya 1 kaleng Minuman Energi lebih mahal daripada hasil tambahannya.</div>
-            </div>`
-          : `<div class="callout bad"><strong>Perhatian:</strong> Harga ${esc(rawItemName)} (${fmtEmas(s.rawPriceGold)}) saat ini belum menutup modal Minuman Energi (${fmtEmas(state.edCostGold)}).</div>`
+            </div>
+          </div>`
         : '';
 
     const st = s.storage;
@@ -5453,6 +5645,7 @@
           </div>
         </div>
         <div class="chip-row" style="margin-bottom:9px;">
+          ${consStop > 0 ? `<button type="button" class="chip ${state.customEnergyValue === consStop ? 'active' : ''}" data-preset-energy="${consStop}">🛡️ Aman ${fmtInt(og.minMarginPct)}% (${fmtInt(consStop)})</button>` : ''}
           ${[12500, 15000, 17500, 20000, 25000]
             .map(
               (v) =>
@@ -5614,6 +5807,11 @@
           </thead>
           <tbody>${timelineRows}</tbody>
         </table>
+        <div class="chip-row" style="margin-top:8px;">
+          <button type="button" class="chip" id="btn-export-ics" title="Unduh jadwal ke aplikasi Kalender HP / Google Calendar (dengan alarm 2 menit sebelum selesai)">📅 Simpan ke Kalender (.ics)</button>
+          <button type="button" class="chip ${state.trainNotifyEnabled ? 'active' : ''}" id="btn-toggle-train-notif" title="Bunyi & notifikasi browser saat tab terbuka 2 menit sebelum latihan selesai">🔔 Pengingat Tab: ${state.trainNotifyEnabled ? 'Aktif' : 'Mati'}</button>
+          <button type="button" class="chip" id="btn-test-chime" title="Tes suara pengingat (menggunakan volume Media)">🔊 Tes Bunyi</button>
+        </div>
         ${trapHtml}
         ${eduTipHtml}
         <details class="fold" style="margin-top:8px;">
@@ -6467,6 +6665,126 @@
     ].join('\n');
   }
 
+  let lastNotifKey = '';
+  function playReminderChime() {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      const ctx = new AC();
+      const notes = [880, 1174.66, 1318.51];
+      notes.forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        const start = ctx.currentTime + i * 0.16;
+        gain.gain.setValueAtTime(0.001, start);
+        gain.gain.exponentialRampToValueAtTime(0.28, start + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.001, start + 0.24);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(start);
+        osc.stop(start + 0.26);
+      });
+      setTimeout(() => { try { ctx.close(); } catch (_) {} }, 1000);
+    } catch (_) {}
+  }
+
+  function sendTrainingNotification(title, body) {
+    playReminderChime();
+    try {
+      if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        new Notification(title, { body, tag: 'parlamentum-training' });
+      }
+    } catch (_) {}
+  }
+
+  function checkTrainingReminderTick() {
+    if (!state.trainNotifyEnabled) return;
+    const training = getActiveTraining(state.me);
+    if (!training) return;
+    const remSec = Math.floor((training.endsAtMs - Date.now()) / 1000);
+    const snap = buildSnapshot();
+    const nextStep = snap.trainingPlan?.bestPlan?.firstStep;
+    const nextHint = nextStep ? ` Lanjut klik: ${nextStep.label} Lv ${nextStep.targetLv} (${nextStep.costGold} Emas).` : '';
+    if (remSec <= 120 && remSec > 10) {
+      const k2 = `pre-${training.endsAtMs}`;
+      if (lastNotifKey !== k2) {
+        lastNotifKey = k2;
+        sendTrainingNotification(
+          `⏰ 2 menit lagi: ${training.label} Lv ${training.targetLv} selesai!`,
+          `Siap-siap buka Parlamentum.${nextHint}`
+        );
+      }
+    } else if (remSec <= 2 && remSec >= -15) {
+      const k0 = `done-${training.endsAtMs}`;
+      if (lastNotifKey !== k0) {
+        lastNotifKey = k0;
+        sendTrainingNotification(
+          `✅ Latihan ${training.label} Lv ${training.targetLv} SELESAI!`,
+          `Klik latihan berikutnya sekarang agar tidak idle.${nextHint}`
+        );
+      }
+    }
+  }
+
+  function exportTrainingScheduleIcs() {
+    const s = buildSnapshot();
+    const events = [];
+    const tp = s.trainingPlan;
+    const steps = tp?.bestPlan?.steps || [];
+    if (s.activeTraining) {
+      const first = steps[0];
+      events.push({
+        startMs: s.activeTraining.endsAtMs,
+        endMs: s.activeTraining.endsAtMs + 10 * 60000,
+        title: first
+          ? `⏰ Parlamentum: Klik ${first.label} Lv ${first.targetLv} (${first.costGold} Emas)`
+          : `⏰ Parlamentum: Latihan ${s.activeTraining.label} Lv ${s.activeTraining.targetLv} Selesai`,
+        description: `Latihan ${s.activeTraining.label} Lv ${s.activeTraining.targetLv} selesai. ${
+          first ? `Klik lanjut: ${first.label} Lv ${first.targetLv} (durasi ${fmtHmDuration(first.durationSec)}, biaya ${first.costGold} Emas).` : ''
+        }`
+      });
+    }
+    for (let i = 0; i < steps.length; i++) {
+      const st = steps[i];
+      const next = steps[i + 1];
+      if (!s.activeTraining && i === 0) {
+        events.push({
+          startMs: st.startMs,
+          endMs: st.startMs + 10 * 60000,
+          title: `⏰ Parlamentum: Mulai ${st.label} Lv ${st.targetLv} (${st.costGold} Emas)`,
+          description: `Mulai latihan ${st.label} Lv ${st.targetLv} (${fmtHmDuration(st.durationSec)}).`
+        });
+      }
+      if (next) {
+        events.push({
+          startMs: st.endMs,
+          endMs: st.endMs + 10 * 60000,
+          title: `⏰ Parlamentum: Klik ${next.label} Lv ${next.targetLv} (${next.isOvernight ? 'Slot Tidur' : `${next.costGold} Emas`})`,
+          description: `${st.label} Lv ${st.targetLv} selesai. Lanjut klik ${next.label} Lv ${next.targetLv} (${fmtHmDuration(next.durationSec)}, ${next.costGold} Emas).`
+        });
+      }
+    }
+    if (!events.length) {
+      announce('Belum ada jadwal latihan untuk disimpan');
+      return;
+    }
+    const ics = Core.buildTrainingIcsCalendar(events);
+    const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'parlamentum-jadwal-latihan.ics';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      try { a.remove(); } catch (_) {}
+      URL.revokeObjectURL(url);
+    }, 1000);
+    announce(`Jadwal (${events.length} pengingat) disimpan ke .ics`);
+  }
+
   function updateLiveTimerStrip() {
     if (!shadowRoot || !state.open) return;
     const strip = shadowRoot.getElementById('timer-strip');
@@ -6786,6 +7104,10 @@
         state.targetPct = Math.max(0, Math.min(90, Core.toNum(el.value, 35)));
         savePrefs({ targetPct: state.targetPct });
         renderUI();
+      } else if (el.id === 'inp-min-ot-margin') {
+        state.minOvertimeMarginPct = Math.max(0, Math.min(80, Core.toNum(el.value, 20)));
+        savePrefs({ minOvertimeMarginPct: state.minOvertimeMarginPct });
+        renderUI();
       } else if (el.id === 'inp-combat-e') {
         state.combatCustomEnergy = Math.max(10, Core.toNum(el.value, 300));
         savePrefs({ combatCustomEnergy: state.combatCustomEnergy });
@@ -6833,6 +7155,20 @@
       } else if (btn.dataset.jumpTab) {
         state.activeTab = btn.dataset.jumpTab;
         savePrefs({ activeTab: state.activeTab });
+        renderUI();
+      } else if (btn.id === 'btn-export-ics') {
+        exportTrainingScheduleIcs();
+      } else if (btn.id === 'btn-test-chime') {
+        playReminderChime();
+      } else if (btn.id === 'btn-toggle-train-notif') {
+        state.trainNotifyEnabled = !state.trainNotifyEnabled;
+        savePrefs({ trainNotifyEnabled: state.trainNotifyEnabled });
+        if (state.trainNotifyEnabled) {
+          playReminderChime();
+          if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+            Notification.requestPermission().catch(() => {});
+          }
+        }
         renderUI();
       } else if (btn.id === 'btn-toggle-tr-ui') {
         setTranslateUiHidden(!state.trUiHidden);
@@ -7059,6 +7395,7 @@
     }, 2000);
     setInterval(() => {
       if (document.visibilityState === 'visible' && state.open) updateLiveTimerStrip();
+      checkTrainingReminderTick();
     }, 1000);
     setInterval(() => {
       if (document.visibilityState === 'visible') annotateTrainingClockOnPage();
