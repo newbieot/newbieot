@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Parlamentum Helper — Hitung Hasil, Untung, Serangan & Terjemah Chat
 // @namespace    https://posnew.com/tools
-// @version      1.3.0
-// @description  Alat bantu real-time untuk Parlamentum.org (Bahasa Indonesia simpel & jelas): hitung hasil Besi & Senjata T1 dari Minuman Energi (termasuk lembur 12.500+), kalkulator untung Emas & margin keuntungan setelah pajak negara + saran harga jual Global Market, kalkulator kekuatan serangan, serta terjemahan otomatis chat & DM (/messages) ke Turki, Spanyol, Inggris, dll.
+// @version      1.4.0
+// @description  Alat bantu real-time untuk Parlamentum.org (Bahasa Indonesia simpel & jelas): hitung hasil Besi & Senjata T1 dari Minuman Energi (termasuk lembur 12.500+), kalkulator untung Emas & margin keuntungan setelah pajak negara + saran harga jual Global Market, kalkulator kekuatan serangan, terjemahan 1-klik artikel pers (deteksi bahasa otomatis), serta terjemahan chat & DM (/messages) ke Turki, Spanyol, Inggris, dll.
 // @author       Ikhsan Radiansyah (PosNew Hub)
 // @match        https://parlamentum.org/*
 // @downloadURL  https://posnew.com/Parlamentum-Helper.user.js
@@ -182,10 +182,79 @@
     return overlap / Math.max(a.length, b.length) >= 0.78;
   }
 
+  const LANG_NAMES_ID = {
+    id: 'Indonesia',
+    en: 'Inggris',
+    tr: 'Turki',
+    es: 'Spanyol',
+    ru: 'Rusia',
+    de: 'Jerman',
+    fr: 'Prancis',
+    pt: 'Portugis',
+    it: 'Italia',
+    'zh-CN': 'Mandarin',
+    th: 'Thailand',
+    ko: 'Korea',
+    ja: 'Jepang',
+    ar: 'Arab',
+    pl: 'Polandia',
+    uk: 'Ukraina',
+    nl: 'Belanda',
+    el: 'Yunani',
+    vi: 'Vietnam',
+    ms: 'Melayu',
+    ro: 'Rumania',
+    hu: 'Hungaria',
+    cs: 'Ceko',
+    sv: 'Swedia',
+    fi: 'Finlandia',
+    bg: 'Bulgaria',
+    sr: 'Serbia',
+    hr: 'Kroasia',
+    fa: 'Persia',
+    he: 'Ibrani',
+    hi: 'Hindi'
+  };
+
   function langShortLabel(code) {
     const norm = normalizeLangCode(code);
     const found = TRANSLATE_LANGS.find((l) => l.code.toLowerCase() === norm.toLowerCase());
     return found ? found.short : (norm || '?').toUpperCase();
+  }
+
+  function langFullNameId(code) {
+    const norm = normalizeLangCode(code);
+    if (!norm) return 'Tidak diketahui';
+    return LANG_NAMES_ID[norm] || LANG_NAMES_ID[norm.toLowerCase()] || norm.toUpperCase();
+  }
+
+  function splitTextForTranslation(text, maxLen = 1100) {
+    const clean = String(text || '').trim();
+    if (!clean) return [];
+    if (clean.length <= maxLen) return [clean];
+
+    const chunks = [];
+    let rest = clean;
+    while (rest.length > maxLen) {
+      let cut = -1;
+      const slice = rest.slice(0, maxLen);
+      // Prefer newline, then sentence boundary, then space
+      const nl = slice.lastIndexOf('\n');
+      if (nl > maxLen * 0.4) cut = nl + 1;
+      if (cut < 0) {
+        const sent = Math.max(slice.lastIndexOf('. '), slice.lastIndexOf('! '), slice.lastIndexOf('? '));
+        if (sent > maxLen * 0.35) cut = sent + 2;
+      }
+      if (cut < 0) {
+        const sp = slice.lastIndexOf(' ');
+        if (sp > maxLen * 0.3) cut = sp + 1;
+      }
+      if (cut < 0) cut = maxLen;
+      chunks.push(rest.slice(0, cut).trim());
+      rest = rest.slice(cut).trim();
+    }
+    if (rest) chunks.push(rest);
+    return chunks;
   }
 
   // ===== 1. FORMULA KELELAHAN / LEMBUR =====
@@ -1177,6 +1246,8 @@
     isSkippedAutoLang,
     isTranslationTooSimilar,
     langShortLabel,
+    langFullNameId,
+    splitTextForTranslation,
     getFatigueParams,
     effectiveEnergyCumulative,
     effectiveEnergyDelta,
@@ -1222,7 +1293,7 @@
   pageWin.__PARLAMENTUM_HELPER_LOADED__ = true;
 
   const Core = (typeof globalThis !== 'undefined' && globalThis.ParlamentumHelperCore) || window.ParlamentumHelperCore;
-  const VERSION = '1.3.0';
+  const VERSION = '1.4.0';
   const STORAGE_KEY = 'parlamentum_helper_prefs_v1';
   const HEADERS_KEY = 'parlamentum_helper_auth_hdrs_v2';
   const TR_CACHE_KEY = 'parlamentum_helper_tr_cache_v1';
@@ -1271,6 +1342,56 @@
     return `${sign}${fmtDec(pctVal, digits)}%`;
   }
 
+  function formatWibClock(targetMs, nowMs = Date.now()) {
+    if (!Number.isFinite(targetMs)) return '';
+    try {
+      const tz = 'Asia/Jakarta';
+      const timeFmt = new Intl.DateTimeFormat('id-ID', {
+        timeZone: tz,
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false
+      });
+      const dayFmt = new Intl.DateTimeFormat('en-CA', {
+        timeZone: tz,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+      });
+      const clock = timeFmt.format(new Date(targetMs)).replace(':', '.');
+      const nowDay = dayFmt.format(new Date(nowMs));
+      const targetDay = dayFmt.format(new Date(targetMs));
+      if (targetDay === nowDay) return `${clock} WIB`;
+      const tomorrowDay = dayFmt.format(new Date(nowMs + 86400 * 1000));
+      if (targetDay === tomorrowDay) return `besok ${clock} WIB`;
+      const shortDate = new Intl.DateTimeFormat('id-ID', {
+        timeZone: tz,
+        day: 'numeric',
+        month: 'short'
+      }).format(new Date(targetMs));
+      return `${shortDate} ${clock} WIB`;
+    } catch (_) {
+      const d = new Date(targetMs + 7 * 3600 * 1000);
+      const hh = String(d.getUTCHours()).padStart(2, '0');
+      const mm = String(d.getUTCMinutes()).padStart(2, '0');
+      return `${hh}.${mm} WIB`;
+    }
+  }
+
+  function parseDurationTextToSec(text) {
+    const s = String(text || '').toLowerCase();
+    let total = 0;
+    let matched = false;
+    const dM = s.match(/(?:^|\s)(\d+)\s*(?:hari|hr|d)(?=\s|$)/);
+    const hM = s.match(/(?:^|\s)(\d+)\s*(?:jam|j|h)(?=\s|$)/);
+    const mM = s.match(/(?:^|\s)(\d+)\s*(?:mnt|menit|min|m)(?=\s|$)/);
+    const sM = s.match(/(?:^|\s)(\d+)\s*(?:dtk|detik|sec|s)(?=\s|$)/);
+    if (dM) { total += Number(dM[1]) * 86400; matched = true; }
+    if (hM) { total += Number(hM[1]) * 3600; matched = true; }
+    if (mM) { total += Number(mM[1]) * 60; matched = true; }
+    if (sM) { total += Number(sM[1]); matched = true; }
+    return matched && total > 0 ? total : 0;
+  }
   function fmtDur(totalSec) {
     const s = Math.max(0, Math.floor(Core.toNum(totalSec, 0)));
     if (s <= 0) return 'Siap';
@@ -1987,6 +2108,62 @@
         color: #e2e8f0; font: 700 10.5px/1.2 Inter, system-ui, sans-serif; cursor: pointer;
       }
       .ph-c-status { font-size: 10px; color: #94a3b8; margin-left: auto; }
+      .ph-art-bar {
+        display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+        margin-top: 14px; padding: 8px 11px; border-radius: 10px;
+        background: linear-gradient(135deg, rgba(15,23,42,0.92), rgba(23,35,58,0.92));
+        border: 1px solid rgba(245,158,11,0.38);
+        font: 600 12px/1.3 Inter, system-ui, sans-serif; color: #e2e8f0;
+      }
+      .ph-art-btn {
+        display: inline-flex; align-items: center; gap: 6px;
+        padding: 6px 12px; border-radius: 8px;
+        border: 1px solid rgba(245,158,11,0.65); background: rgba(245,158,11,0.2);
+        color: #fde68a; font: 700 12px/1.2 Inter, system-ui, sans-serif;
+        cursor: pointer; transition: background .15s, transform .12s;
+      }
+      .ph-art-btn:hover { background: rgba(245,158,11,0.32); transform: translateY(-1px); }
+      .ph-art-btn:disabled { opacity: 0.6; cursor: wait; transform: none; }
+      .ph-art-btn.alt {
+        border-color: rgba(16,185,129,0.55); background: rgba(16,185,129,0.18); color: #6ee7b7;
+      }
+      .ph-art-btn.alt:hover { background: rgba(16,185,129,0.3); }
+      .ph-art-badge {
+        display: inline-flex; align-items: center; gap: 4px;
+        padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 700;
+        background: rgba(56,189,248,0.14); border: 1px solid rgba(56,189,248,0.35); color: #7dd3fc;
+      }
+      .ph-art-status { font-size: 11.5px; color: #94a3b8; }
+      .ph-art-title-tr {
+        margin-top: 8px; padding: 8px 11px; border-radius: 10px;
+        border-left: 3px solid #f59e0b; background: rgba(245,158,11,0.09);
+        color: #fef3c7; font-size: 1.35rem; font-weight: 700; line-height: 1.3;
+      }
+      .ph-art-title-tr small {
+        display: block; font-size: 11px; font-weight: 700; color: #fbbf24; margin-bottom: 3px;
+      }
+      .ph-art-body-tr {
+        border-left: 2px solid rgba(245,158,11,0.45);
+        padding-left: 14px;
+      }
+      .ph-comments-tr-btn {
+        margin-left: 10px; padding: 3px 9px; border-radius: 7px;
+        border: 1px solid rgba(245,158,11,0.45); background: rgba(245,158,11,0.14);
+        color: #fde68a; font: 700 11px/1.3 Inter, system-ui, sans-serif; cursor: pointer;
+      }
+      .ph-comments-tr-btn:hover { background: rgba(245,158,11,0.26); }
+      .ph-train-eta {
+        display: inline-flex; align-items: center; gap: 4px;
+        margin-top: 5px; padding: 2px 8px; border-radius: 999px;
+        background: rgba(245,158,11,0.15); border: 1px solid rgba(245,158,11,0.45);
+        color: #fde68a; font: 700 11px/1.35 Inter, system-ui, sans-serif;
+        font-variant-numeric: tabular-nums;
+      }
+      .ph-train-eta.preview {
+        margin-top: 0; margin-left: 6px; padding: 1px 6px;
+        background: rgba(56,189,248,0.12); border-color: rgba(56,189,248,0.32);
+        color: #7dd3fc; font-size: 10px;
+      }
     `;
     (document.head || document.documentElement).appendChild(style);
   }
@@ -2307,15 +2484,346 @@
     }, 180);
   }
 
+  // ---- 1-Click Press Article Translator (/press/article/...) with Auto Language Detection ----
+  async function translateLongTextToId(text, sl = 'auto') {
+    const chunks = Core.splitTextForTranslation(text, 1100);
+    if (chunks.length === 0) return { translated: '', detectedLang: sl };
+    const out = [];
+    let detected = sl === 'auto' ? '' : sl;
+    for (let i = 0; i < chunks.length; i++) {
+      const res = await translateText(chunks[i], detected || sl, 'id', true);
+      if (!detected && res.detectedLang) detected = res.detectedLang;
+      out.push(res.translated || chunks[i]);
+    }
+    return { translated: out.join(' '), detectedLang: detected || sl };
+  }
+
+  function attachArticleTranslator() {
+    if (!window.location.pathname.includes('/press/article/')) return;
+    const bodyLangWrap = document.querySelector('[data-testid="article-body-lang"]');
+    if (!bodyLangWrap) return;
+    const articleEl = bodyLangWrap.closest('article') || bodyLangWrap.parentElement;
+    if (!articleEl) return;
+
+    const titleEl = articleEl.querySelector('h1');
+    const origBodyMd = bodyLangWrap.querySelector('.article-md') || bodyLangWrap.firstElementChild;
+    if (!origBodyMd) return;
+
+    // Identify current article by URL + title so SPA route transitions re-bind cleanly
+    const sig = `${window.location.pathname}|${(titleEl?.textContent || '').trim()}`;
+    if (bodyLangWrap.dataset.phArtSig === sig && articleEl.querySelector('.ph-art-bar')) return;
+    bodyLangWrap.dataset.phArtSig = sig;
+
+    // Clean up any stale bars/translations from previous SPA article
+    articleEl.querySelectorAll('.ph-art-bar, .ph-art-title-tr, .ph-art-body-tr').forEach((n) => n.remove());
+    origBodyMd.style.display = '';
+
+    const declaredLang = Core.normalizeLangCode(
+      bodyLangWrap.getAttribute('lang') || titleEl?.getAttribute('lang') || ''
+    );
+
+    const bar = document.createElement('div');
+    bar.className = 'ph-art-bar';
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'ph-art-btn';
+    btn.textContent = '🌐 Terjemahkan Artikel ke Indonesia';
+
+    const badge = document.createElement('span');
+    badge.className = 'ph-art-badge';
+    badge.textContent = declaredLang
+      ? `Bahasa: ${Core.langFullNameId(declaredLang)}`
+      : 'Deteksi bahasa otomatis';
+
+    const status = document.createElement('span');
+    status.className = 'ph-art-status';
+
+    bar.append(btn, badge, status);
+    bodyLangWrap.insertAdjacentElement('beforebegin', bar);
+
+    let showingTranslated = false;
+    let translatedTitleEl = null;
+    let translatedBodyEl = null;
+    let detectedLang = '';
+
+    async function toggleTranslateArticle() {
+      // Instant toggle if already translated
+      if (translatedBodyEl) {
+        showingTranslated = !showingTranslated;
+        origBodyMd.style.display = showingTranslated ? 'none' : '';
+        translatedBodyEl.style.display = showingTranslated ? '' : 'none';
+        if (translatedTitleEl) translatedTitleEl.style.display = showingTranslated ? '' : 'none';
+        btn.textContent = showingTranslated
+          ? '↩ Tampilkan Bahasa Asli'
+          : '🌐 Tampilkan Terjemahan Indonesia';
+        btn.classList.toggle('alt', showingTranslated);
+        status.textContent = showingTranslated
+          ? `Menampilkan terjemahan Indonesia`
+          : `Menampilkan bahasa asli (${Core.langFullNameId(detectedLang || declaredLang)})`;
+        return;
+      }
+
+      btn.disabled = true;
+      btn.textContent = '⏳ Mendeteksi bahasa & menerjemahkan…';
+      status.textContent = 'Memproses judul & isi artikel…';
+
+      try {
+        // 1. Detect language automatically using title + sample of first paragraphs (never blindly trust lang attr)
+        const rawTitle = (titleEl?.textContent || '').trim();
+        const clonedBody = origBodyMd.cloneNode(true);
+        clonedBody.classList.add('ph-art-body-tr');
+
+        // Collect leaf text blocks inside cloned body (keeps images, formatting wrappers & React DOM untouched!)
+        const blockCandidates = [...clonedBody.querySelectorAll('h1, h2, h3, h4, h5, p, li, figcaption, td, th')];
+        const blocks = [];
+        for (const el of blockCandidates) {
+          // Skip parent blocks that contain nested blocks
+          if (el.querySelector('p, li, h1, h2, h3, h4, h5')) continue;
+          const text = (el.textContent || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+          if (!Core.shouldConsiderForAutoTranslate(text)) continue;
+          const hasMedia = Boolean(el.querySelector('img, iframe, video, svg, .md-figure'));
+          blocks.push({ el, text, hasMedia });
+        }
+
+        // Also support plain text blockquotes/divs with no <p> children
+        if (blocks.length === 0) {
+          const fallbackText = (clonedBody.textContent || '').replace(/\u00a0/g, ' ').trim();
+          if (Core.shouldConsiderForAutoTranslate(fallbackText)) {
+            blocks.push({ el: clonedBody, text: fallbackText, hasMedia: Boolean(clonedBody.querySelector('img')) });
+          }
+        }
+
+        // Translate title first with sl='auto' to auto-detect source language
+        let titleTranslated = '';
+        if (rawTitle && Core.shouldConsiderForAutoTranslate(rawTitle)) {
+          const tRes = await translateLongTextToId(rawTitle, 'auto');
+          titleTranslated = tRes.translated;
+          detectedLang = tRes.detectedLang || '';
+        }
+
+        // If title was short/ambiguous or empty, verify detected language from first substantial paragraph
+        if ((!detectedLang || detectedLang === 'auto') && blocks.length > 0) {
+          const probe = await translateLongTextToId(blocks[0].text.slice(0, 600), 'auto');
+          if (probe.detectedLang) detectedLang = probe.detectedLang;
+        } else if (blocks.length > 0) {
+          // Also double-check language on first long paragraph (more reliable than short titles/names)
+          const longBlock = blocks.find((b) => b.text.length >= 40) || blocks[0];
+          const probeRes = await translateLongTextToId(longBlock.text.slice(0, 500), 'auto');
+          if (probeRes.detectedLang && probeRes.detectedLang !== 'auto') {
+            detectedLang = probeRes.detectedLang;
+          }
+        }
+
+        const normDetected = Core.normalizeLangCode(detectedLang || declaredLang);
+        const langName = Core.langFullNameId(normDetected);
+        badge.textContent = `Terdeteksi: ${langName} (${Core.langShortLabel(normDetected)}) → Indonesia`;
+
+        if (normDetected === 'id') {
+          status.textContent = 'Artikel ini sudah berbahasa Indonesia.';
+          btn.disabled = false;
+          btn.textContent = '🌐 Terjemahkan Artikel ke Indonesia';
+          return;
+        }
+
+        // Translate all blocks in parallel batches (3 at a time via queue) with live progress
+        let doneCount = 0;
+        const totalCount = blocks.length;
+        const srcLangForBlocks = normDetected || 'auto';
+
+        await Promise.all(
+          blocks.map(async (b) => {
+            const res = await translateLongTextToId(b.text, srcLangForBlocks);
+            doneCount += 1;
+            status.textContent = `Menerjemahkan paragraf ${doneCount}/${totalCount}…`;
+            if (!res.translated) return;
+            if (b.hasMedia) {
+              const note = document.createElement('div');
+              note.className = 'ph-tr-line';
+              note.textContent = res.translated;
+              b.el.appendChild(note);
+            } else {
+              b.el.textContent = res.translated;
+            }
+          })
+        );
+
+        // Render translated title box right under original <h1>
+        if (titleEl && titleTranslated && !Core.isTranslationTooSimilar(rawTitle, titleTranslated)) {
+          translatedTitleEl = document.createElement('div');
+          translatedTitleEl.className = 'ph-art-title-tr';
+          const lbl = document.createElement('small');
+          lbl.textContent = `Terjemahan Judul (${langName} → Indonesia)`;
+          const span = document.createElement('span');
+          span.textContent = titleTranslated;
+          translatedTitleEl.append(lbl, span);
+          titleEl.insertAdjacentElement('afterend', translatedTitleEl);
+        }
+
+        // Insert cloned translated body as sibling (React-safe: never mutates React's original DOM children!)
+        translatedBodyEl = clonedBody;
+        origBodyMd.insertAdjacentElement('afterend', translatedBodyEl);
+        origBodyMd.style.display = 'none';
+        showingTranslated = true;
+
+        btn.disabled = false;
+        btn.textContent = '↩ Tampilkan Bahasa Asli';
+        btn.classList.add('alt');
+        status.textContent = `Selesai diterjemahkan (${totalCount} bagian).`;
+      } catch (_) {
+        btn.disabled = false;
+        btn.textContent = '🌐 Coba Terjemahkan Lagi';
+        status.textContent = 'Gagal menghubungi layanan terjemahan, coba klik lagi.';
+      }
+    }
+
+    btn.addEventListener('click', toggleTranslateArticle);
+  }
+
+  function attachArticleCommentsTranslator() {
+    const section = document.querySelector('section[data-testid="comments-section"]');
+    if (!section) return;
+
+    // Add "Terjemahkan Komentar" button in comments header
+    const header = section.querySelector('header');
+    if (header && !header.querySelector('.ph-comments-tr-btn')) {
+      const btnAll = document.createElement('button');
+      btnAll.type = 'button';
+      btnAll.className = 'ph-comments-tr-btn';
+      btnAll.textContent = '🌐 Terjemahkan Semua Komentar';
+      btnAll.addEventListener('click', () => {
+        const items = section.querySelectorAll('div[data-testid="comment-item"]');
+        items.forEach((item) => {
+          const p = item.querySelector('p.whitespace-pre-wrap') || item.querySelector('p');
+          if (!p) return;
+          const text = (p.innerText || p.textContent || '').trim();
+          if (!Core.shouldConsiderForAutoTranslate(text)) return;
+          translateText(text, 'auto', 'id', true)
+            .then((res) => {
+              if (res && res.translated && !Core.isTranslationTooSimilar(text, res.translated)) {
+                renderTranslationUnderMessage(item, res, true);
+              }
+            })
+            .catch(() => {});
+        });
+      });
+      header.appendChild(btnAll);
+    }
+
+    // Also process each comment item (manual 🌐 button + auto-translate foreign comments)
+    section.querySelectorAll('div[data-testid="comment-item"]').forEach((item) => {
+      const p = item.querySelector('p.whitespace-pre-wrap') || item.querySelector('p');
+      if (!p) return;
+      const text = (p.innerText || p.textContent || '').trim();
+      if (!text) return;
+
+      const tools = item.querySelector('[data-testid="comment-tools"]') || p;
+      if (tools && !item.querySelector('.ph-msg-tr-btn')) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'ph-msg-tr-btn';
+        btn.textContent = '🌐';
+        btn.title = 'Terjemahkan komentar ini ke Bahasa Indonesia';
+        btn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          btn.textContent = '…';
+          translateText(text, 'auto', 'id', true)
+            .then((res) => {
+              btn.textContent = '🌐';
+              if (res && res.translated) renderTranslationUnderMessage(item, res, true);
+            })
+            .catch(() => {
+              btn.textContent = '!';
+              setTimeout(() => { btn.textContent = '🌐'; }, 1400);
+            });
+        });
+        tools.appendChild(btn);
+      }
+
+      if (item.dataset.phTrText === text) return;
+      item.dataset.phTrText = text;
+      if (!state.trAutoEnabled || !Core.shouldConsiderForAutoTranslate(text)) return;
+      translateText(text, 'auto', 'id', false)
+        .then((res) => {
+          if (!item.isConnected || item.dataset.phTrText !== text) return;
+          if (!res || !res.translated) return;
+          if (Core.isSkippedAutoLang(res.detectedLang, state.trSkipMode)) return;
+          if (Core.isTranslationTooSimilar(text, res.translated)) return;
+          renderTranslationUnderMessage(item, res, false);
+        })
+        .catch(() => {});
+    });
+  }
+
+  // ---- Training Completion Clock (WIB) directly inside Dashboard LATIHAN card ----
+  function annotateTrainingClockOnPage() {
+    if (!document.body) return;
+    const active = getActiveTraining(state.me);
+
+    // Find active training status label ("BERLATIH KE LV ..." / "TRAINING TO LV ...")
+    const allEls = document.querySelectorAll('div, span, p');
+    for (const el of allEls) {
+      if (isInsideOurUi(el) || el.children.length > 3) continue;
+      const ownTxt = (el.textContent || '').trim();
+      if (!ownTxt || ownTxt.length > 80) continue;
+
+      if (/^(?:BERLATIH\s+KE\s+LV|TRAINING\s+TO\s+LV)\s*\d+/i.test(ownTxt)) {
+        const row = el.parentElement;
+        if (!row || !row.parentElement) continue;
+        let etaMs = active ? active.endsAtMs : 0;
+        if (!etaMs) {
+          const sec = parseDurationTextToSec(row.textContent || '');
+          if (sec > 0) etaMs = Date.now() + sec * 1000;
+        }
+        if (!etaMs) continue;
+
+        const labelText = `🕒 Selesai ${formatWibClock(etaMs)}`;
+        let badge = row.nextElementSibling;
+        if (!badge || !badge.classList.contains('ph-train-eta')) {
+          badge = document.createElement('div');
+          badge.className = 'ph-train-eta';
+          row.insertAdjacentElement('afterend', badge);
+        }
+        if (badge.textContent !== labelText) badge.textContent = labelText;
+      }
+    }
+
+    // Also add subtle WIB finish-time preview on unstarted training buttons ("LATIH · LV ...")
+    document.querySelectorAll('button').forEach((btn) => {
+      if (isInsideOurUi(btn)) return;
+      const clone = btn.cloneNode(true);
+      clone.querySelectorAll('.ph-train-eta').forEach((n) => n.remove());
+      const txt = (clone.textContent || '').trim();
+      if (!/(?:LATIH|TRAIN)\s*[·•-]\s*LV\s*\d+/i.test(txt)) return;
+      const sec = parseDurationTextToSec(txt);
+      if (sec <= 0) return;
+      const etaText = `→ ${formatWibClock(Date.now() + sec * 1000)}`;
+      let tag = btn.querySelector('.ph-train-eta.preview');
+      if (!tag) {
+        tag = document.createElement('span');
+        tag.className = 'ph-train-eta preview';
+        const targetHolder = btn.lastElementChild || btn;
+        targetHolder.appendChild(tag);
+      }
+      if (tag.textContent !== etaText) tag.textContent = etaText;
+    });
+  }
+
   function scanChatDomNow() {
     if (!document.body) return;
     injectChatPageStyles();
     document.querySelectorAll('p[data-testid="chat-msg"], div[data-testid="pm-bubble"]').forEach((el) => {
       processSingleMessageEl(el, false);
     });
-    document.querySelectorAll('input[data-testid="chat-input"], textarea[data-testid="pm-input"]').forEach((inp) => {
-      attachComposerToolbar(inp);
-    });
+    document
+      .querySelectorAll('input[data-testid="chat-input"], textarea[data-testid="pm-input"], input[data-testid="comment-composer"]')
+      .forEach((inp) => {
+        attachComposerToolbar(inp);
+      });
+    attachArticleTranslator();
+    attachArticleCommentsTranslator();
+    annotateTrainingClockOnPage();
   }
 
   function isInsideOurUi(node) {
@@ -2326,7 +2834,12 @@
         cur.classList?.contains('ph-tr-line') ||
         cur.classList?.contains('ph-msg-host') ||
         cur.classList?.contains('ph-composer-bar') ||
-        cur.classList?.contains('ph-msg-tr-btn')
+        cur.classList?.contains('ph-msg-tr-btn') ||
+        cur.classList?.contains('ph-art-bar') ||
+        cur.classList?.contains('ph-art-title-tr') ||
+        cur.classList?.contains('ph-art-body-tr') ||
+        cur.classList?.contains('ph-comments-tr-btn') ||
+        cur.classList?.contains('ph-train-eta')
       ) {
         return true;
       }
@@ -2537,14 +3050,14 @@
     if (!me) return null;
     const now = Date.now();
     const candidates = [
-      { label: 'Kekuatan', at: me.strengthTrainingEndsAt },
-      { label: 'Pendidikan', at: me.educationTrainingEndsAt },
-      { label: 'Ekonomi', at: me.economyTrainingEndsAt }
+      { label: 'Kekuatan', targetLv: Core.toNum(me.strength, 0) + 1, at: me.strengthTrainingEndsAt },
+      { label: 'Pendidikan', targetLv: Core.toNum(me.education, 0) + 1, at: me.educationTrainingEndsAt },
+      { label: 'Ekonomi', targetLv: Core.toNum(me.economySkill, 0) + 1, at: me.economyTrainingEndsAt }
     ];
     for (const c of candidates) {
       if (c.at) {
         const ts = Date.parse(c.at);
-        if (Number.isFinite(ts) && ts > now) return { label: c.label, endsAtMs: ts };
+        if (Number.isFinite(ts) && ts > now) return { label: c.label, targetLv: c.targetLv, endsAtMs: ts };
       }
     }
     return null;
@@ -3437,7 +3950,7 @@
     const headline =
       ec.bestPrimary === 'INTEGRATED'
         ? `<strong>🏆 Paling Untung: Olah ${esc(rawItemName)} jadi ${esc(mfgItemName)} sendiri!</strong><br>
-           Lebih untung <strong class="num">${fmtSignedEmas(diff12500, 1)}</strong> per ${fmtInt(s.threshold)} energi dibanding jual ${esc(rawItemName)} mentah.`
+           Lebih untung <strong class="num">${fmtSignedEmas(diff12500, 1)}</strong> per ${fmtInt(s.threshold)} energi dibanding jual ${esc(rawItemName)} langsung.`
         : `<strong>🏆 Paling Untung: Jual ${esc(rawItemName)} langsung di Pasar Global!</strong><br>
            Saat ini jual langsung lebih tinggi hasilnya daripada diolah jadi ${esc(mfgItemName)}.`;
 
@@ -3890,8 +4403,9 @@
 
   function insertTextIntoActiveChatInput(text) {
     if (!text) return false;
-    const visibleInputs = [...document.querySelectorAll('textarea[data-testid="pm-input"], input[data-testid="chat-input"]')]
-      .filter((inp) => inp.offsetParent !== null);
+    const visibleInputs = [
+      ...document.querySelectorAll('textarea[data-testid="pm-input"], input[data-testid="chat-input"], input[data-testid="comment-composer"]')
+    ].filter((inp) => inp.offsetParent !== null);
     const target = visibleInputs[visibleInputs.length - 1];
     if (!target) return false;
     const maxLen = Core.toNum(target.getAttribute('maxlength'), 0);
@@ -3925,12 +4439,13 @@
     const timers = Core.calcGameTimers(Date.now(), state.me?.lastEnergyDrinkAt);
     const training = getActiveTraining(state.me);
     const trainSec = training ? Math.max(0, Math.floor((training.endsAtMs - Date.now()) / 1000)) : 0;
+    const trainWib = training ? formatWibClock(training.endsAtMs) : '';
 
     strip.innerHTML = `
-      <span class="timer-pill num" title="Reset batas 12.500 energi tiap jam 07:00 WIB (00:00 UTC)">🕛 Reset Harian: <strong>${fmtDur(timers.secToReset)}</strong></span>
-      <span class="timer-pill num ${timers.goldenActive ? 'hot' : ''}" title="Jam Emas (×2 XP & ×2 isi energi)">✨ ${timers.goldenActive ? 'Jam Emas AKTIF' : 'Jam Emas'}: <strong>${fmtDur(timers.secToGolden)}</strong></span>
+      <span class="timer-pill num" title="Reset batas 12.500 energi tiap jam 07.00 WIB (00:00 UTC)">🕛 Reset Harian: <strong>${fmtDur(timers.secToReset)}</strong></span>
+      <span class="timer-pill num ${timers.goldenActive ? 'hot' : ''}" title="Jam Emas 00.00–01.00 WIB (×2 XP & ×2 isi energi)">✨ ${timers.goldenActive ? 'Jam Emas AKTIF' : 'Jam Emas'}: <strong>${fmtDur(timers.secToGolden)}</strong></span>
       <span class="timer-pill num ${timers.secToEdReady === 0 ? 'ok' : ''}" title="Jeda minum Minuman Energi berikutnya">🥤 Minum lagi: <strong>${fmtDur(timers.secToEdReady)}</strong></span>
-      ${training ? `<span class="timer-pill num">📚 Latih ${esc(training.label)}: <strong>${fmtDur(trainSec)}</strong></span>` : ''}
+      ${training ? `<span class="timer-pill num hot" title="Perkiraan jam selesai latihan dalam Waktu Indonesia Barat (WIB)">📚 ${esc(training.label)} Lv ${fmtInt(training.targetLv)}: <strong>${fmtDur(trainSec)}</strong> (${esc(trainWib)})</span>` : ''}
     `;
   }
 
@@ -4401,6 +4916,9 @@
     setInterval(() => {
       if (document.visibilityState === 'visible' && state.open) updateLiveTimerStrip();
     }, 1000);
+    setInterval(() => {
+      if (document.visibilityState === 'visible') annotateTrainingClockOnPage();
+    }, 15000);
   }
 
   if (document.readyState === 'loading') {
