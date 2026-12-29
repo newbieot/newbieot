@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Parlamentum Helper — Hitung Hasil, Untung, Serangan & Terjemah Chat
 // @namespace    https://posnew.com/tools
-// @version      1.4.0
-// @description  Alat bantu real-time untuk Parlamentum.org (Bahasa Indonesia simpel & jelas): hitung hasil Besi & Senjata T1 dari Minuman Energi (termasuk lembur 12.500+), kalkulator untung Emas & margin keuntungan setelah pajak negara + saran harga jual Global Market, kalkulator kekuatan serangan, terjemahan 1-klik artikel pers (deteksi bahasa otomatis), serta terjemahan chat & DM (/messages) ke Turki, Spanyol, Inggris, dll.
+// @version      1.5.0
+// @description  Alat bantu real-time untuk Parlamentum.org (Bahasa Indonesia simpel & jelas): hitung hasil Besi & Senjata T1 dari Minuman Energi (termasuk lembur 12.500+), kalkulator untung Emas & margin setelah pajak negara + saran harga jual, analisis untung/rugi pegawai pabrik (upah mata uang vs bagi hasil), kalkulator serangan, jam selesai latihan WIB, terjemahan 1-klik artikel pers, serta terjemahan chat & DM (/messages).
 // @author       Ikhsan Radiansyah (PosNew Hub)
 // @match        https://parlamentum.org/*
 // @downloadURL  https://posnew.com/Parlamentum-Helper.user.js
@@ -1216,12 +1216,162 @@
       const give = toNum(ord.giveAmount, 0);
       const want = toNum(ord.wantAmount, 0);
       if (give > 0 && want > 0) {
-        const rate = want / give;
+        const rate = want / give; // EUC needed to buy 1 Gold
         if (bestLocalPerGold === 0 || rate < bestLocalPerGold) bestLocalPerGold = rate;
       }
     }
 
-    return { localBest, bestLocalPerGold };
+    // Best FX rate when selling 1 Gold to get local currency (for paying worker wages in EUC)
+    let bestSellGoldToLocal = 0;
+    const buySide = Array.isArray(fxPayload?.buySide) ? fxPayload.buySide : [];
+    for (const ord of buySide) {
+      if (!ord || ord.cancelledAt || ord.expiredAt) continue;
+      const rem = toNum(ord.remaining ?? ord.quantity, 0);
+      if (rem <= 0) continue;
+      const give = toNum(ord.giveAmount, 0);
+      const want = toNum(ord.wantAmount, 0);
+      if (give > 0 && want > 0) {
+        // On buySide: maker gives local currency (EUC) and wants GOLD (100 centi = 1g)
+        const rate = give / want;
+        if (rate > bestSellGoldToLocal) bestSellGoldToLocal = rate;
+      }
+    }
+
+    const mintRate = toNum(fxPayload?.mintRate, 10) || 10;
+    return { localBest, bestLocalPerGold, bestSellGoldToLocal, mintRate };
+  }
+
+  /**
+   * Analyzes 7-day company workforce profitability (currency-wage workers vs profit-share workers).
+   */
+  function calcWorkforceAnalysis(opts) {
+    const workforce = opts.workforce;
+    const workers = Array.isArray(workforce?.workers) ? workforce.workers : [];
+    const ownerId = String(opts.ownerId || '');
+    const isRaw = Boolean(opts.isRaw);
+    const prodTaxRate = isRaw ? Math.max(0, Math.min(1, toNum(opts.productionTaxRate, 0))) : 0;
+    const netSellPriceGold = Math.max(0, toNum(opts.netSellPriceGold, 0));
+    const rawPerMfg = isRaw ? 0 : Math.max(1, toNum(opts.rawPerMfg, 10));
+    const rawPriceGold = isRaw ? 0 : Math.max(0, toNum(opts.rawPriceGold, 0));
+    const localPerGold = Math.max(0.01, toNum(opts.localPerGold, 10));
+
+    const summary = {
+      windowDays: toNum(workforce?.windowDays, 7),
+      currency: workforce?.totals?.wageCurrency || opts.currencyCode || 'EUC',
+      localPerGold,
+      wageWorkers: { count: 0, shifts: 0, ownerNetUnits: 0, revenueGold: 0, wageLocal: 0, wageCostGold: 0, rawCostGold: 0, profitGold: 0, marginPct: 0, unprofitableCount: 0 },
+      shareWorkers: { count: 0, shifts: 0, grossUnits: 0, workerUnits: 0, taxUnits: 0, ownerNetUnits: 0, revenueGold: 0, rawCostGold: 0, profitGold: 0 },
+      allEmployees: { count: 0, shifts: 0, ownerNetUnits: 0, revenueGold: 0, wageLocal: 0, wageCostGold: 0, rawCostGold: 0, profitGold: 0, marginPct: 0 },
+      ownerSelf: null,
+      rows: []
+    };
+
+    for (const w of workers) {
+      if (!w) continue;
+      const isOwnerSelf = Boolean(ownerId && w.playerId === ownerId);
+      const grossUnits = Math.max(0, toNum(w.units, 0));
+      const workerUnits = Math.max(0, toNum(w.unitsToWorker, 0));
+      const taxUnits = isRaw ? Math.floor(grossUnits * prodTaxRate) : 0;
+      const ownerNetUnits = Math.max(0, grossUnits - taxUnits - workerUnits);
+      const wageLocal = centiToGold(w.wageCenti, 0);
+      const rateLocalPer10E = centiToGold(w.rateCenti, 0);
+      const wageCostGold = wageLocal / localPerGold;
+      const rawCostGold = isRaw ? 0 : grossUnits * rawPerMfg * rawPriceGold;
+      const revenueGold = ownerNetUnits * netSellPriceGold;
+      const totalCostGold = wageCostGold + rawCostGold;
+      const profitGold = revenueGold - totalCostGold;
+      const marginPct = calcMarginPct(profitGold, revenueGold);
+      const energy = Math.max(0, toNum(w.energy, 0));
+      const blocks10 = energy / 10;
+      const unitsPer10E = blocks10 > 0 ? grossUnits / blocks10 : 0;
+
+      // Max safe currency wage (per 10 energy) before this worker becomes unprofitable
+      const netValuePerUnit = isRaw
+        ? (1 - prodTaxRate) * netSellPriceGold
+        : netSellPriceGold - rawPerMfg * rawPriceGold;
+      const maxSafeWageLocalPer10E = Math.max(0, unitsPer10E * netValuePerUnit * localPerGold);
+
+      let mode = 'IDLE';
+      if (isOwnerSelf) mode = 'OWNER';
+      else if (wageLocal > 0 && workerUnits > 0) mode = 'MIXED';
+      else if (wageLocal > 0 || rateLocalPer10E > 0) mode = 'WAGE';
+      else if (workerUnits > 0) mode = 'SHARE';
+      else if (grossUnits > 0) mode = 'WAGE';
+
+      const row = {
+        playerId: w.playerId,
+        name: w.name || 'Pegawai',
+        shifts: toNum(w.shifts, 0),
+        energy,
+        grossUnits,
+        taxUnits,
+        workerUnits,
+        ownerNetUnits,
+        wageLocal,
+        rateLocalPer10E,
+        wageCostGold,
+        rawCostGold,
+        revenueGold,
+        profitGold,
+        marginPct,
+        unitsPer10E,
+        maxSafeWageLocalPer10E,
+        isProfitable: profitGold >= -1e-6,
+        isRateSafe: rateLocalPer10E <= 0 || unitsPer10E === 0 || rateLocalPer10E <= maxSafeWageLocalPer10E,
+        mode,
+        idle: Boolean(w.idle)
+      };
+
+      summary.rows.push(row);
+
+      if (isOwnerSelf) {
+        summary.ownerSelf = row;
+        continue;
+      }
+
+      summary.allEmployees.count += 1;
+      summary.allEmployees.shifts += row.shifts;
+      summary.allEmployees.ownerNetUnits += row.ownerNetUnits;
+      summary.allEmployees.revenueGold += row.revenueGold;
+      summary.allEmployees.wageLocal += row.wageLocal;
+      summary.allEmployees.wageCostGold += row.wageCostGold;
+      summary.allEmployees.rawCostGold += row.rawCostGold;
+      summary.allEmployees.profitGold += row.profitGold;
+
+      if (mode === 'SHARE') {
+        summary.shareWorkers.count += 1;
+        summary.shareWorkers.shifts += row.shifts;
+        summary.shareWorkers.grossUnits += row.grossUnits;
+        summary.shareWorkers.workerUnits += row.workerUnits;
+        summary.shareWorkers.taxUnits += row.taxUnits;
+        summary.shareWorkers.ownerNetUnits += row.ownerNetUnits;
+        summary.shareWorkers.revenueGold += row.revenueGold;
+        summary.shareWorkers.rawCostGold += row.rawCostGold;
+        summary.shareWorkers.profitGold += row.profitGold;
+      } else if (mode === 'WAGE' || mode === 'MIXED') {
+        summary.wageWorkers.count += 1;
+        summary.wageWorkers.shifts += row.shifts;
+        summary.wageWorkers.ownerNetUnits += row.ownerNetUnits;
+        summary.wageWorkers.revenueGold += row.revenueGold;
+        summary.wageWorkers.wageLocal += row.wageLocal;
+        summary.wageWorkers.wageCostGold += row.wageCostGold;
+        summary.wageWorkers.rawCostGold += row.rawCostGold;
+        summary.wageWorkers.profitGold += row.profitGold;
+        if (!row.isProfitable || !row.isRateSafe) summary.wageWorkers.unprofitableCount += 1;
+      }
+    }
+
+    summary.wageWorkers.marginPct = calcMarginPct(summary.wageWorkers.profitGold, summary.wageWorkers.revenueGold);
+    summary.allEmployees.marginPct = calcMarginPct(summary.allEmployees.profitGold, summary.allEmployees.revenueGold);
+    // Sort: unprofitable employees first, then highest profit descending (owner at end for employee list)
+    summary.rows.sort((a, b) => {
+      if (a.mode === 'OWNER' && b.mode !== 'OWNER') return 1;
+      if (b.mode === 'OWNER' && a.mode !== 'OWNER') return -1;
+      if (a.isProfitable !== b.isProfitable) return a.isProfitable ? 1 : -1;
+      return b.profitGold - a.profitGold;
+    });
+
+    return summary;
   }
 
   return {
@@ -1277,7 +1427,8 @@
     parseGlobalMarketBook,
     parseBankBuyback,
     parseConvoyBonuses,
-    parseLocalMarketAndFx
+    parseLocalMarketAndFx,
+    calcWorkforceAnalysis
   };
 });
 
@@ -1293,7 +1444,7 @@
   pageWin.__PARLAMENTUM_HELPER_LOADED__ = true;
 
   const Core = (typeof globalThis !== 'undefined' && globalThis.ParlamentumHelperCore) || window.ParlamentumHelperCore;
-  const VERSION = '1.4.0';
+  const VERSION = '1.5.0';
   const STORAGE_KEY = 'parlamentum_helper_prefs_v1';
   const HEADERS_KEY = 'parlamentum_helper_auth_hdrs_v2';
   const TR_CACHE_KEY = 'parlamentum_helper_tr_cache_v1';
@@ -1379,7 +1530,11 @@
   }
 
   function parseDurationTextToSec(text) {
-    const s = String(text || '').toLowerCase();
+    // Insert space between adjacent letter+digit (e.g. "153 emas3 j 48 mnt" from adjacent React spans)
+    const s = String(text || '')
+      .replace(/([a-zA-Z])(\d)/g, '$1 $2')
+      .replace(/(\d)([a-zA-Z])/g, '$1 $2')
+      .toLowerCase();
     let total = 0;
     let matched = false;
     const dM = s.match(/(?:^|\s)(\d+)\s*(?:hari|hr|d)(?=\s|$)/);
@@ -1594,7 +1749,11 @@
     bankBuyback: { prices: {}, budgetGold: 0, spentGold: 0, remainingBudgetGold: 0 },
     localMarketRaw: null,
     fxRaw: null,
-    localAndFx: { localBest: {}, bestLocalPerGold: 0 },
+    localAndFx: { localBest: {}, bestLocalPerGold: 0, bestSellGoldToLocal: 0, mintRate: 10 },
+    workforceByCompanyId: {},
+    activeCompanyPageId: '',
+    wageFxMode: prefs.wageFxMode || 'fx_sell', // 'fx_sell' (jual Emas -> EUC) | 'mint' (Bank 10 EUC/g) | 'fx_buy' (beli Emas)
+    selectedWorkforceCompanyId: prefs.selectedWorkforceCompanyId || '',
     domScrapedDrinks: Core.toNum(prefs.lastKnownDrinks, null),
     endpointStatus: {},
 
@@ -1761,6 +1920,15 @@
         state.fxRaw = data;
         state.localAndFx = Core.parseLocalMarketAndFx(state.localMarketRaw, state.fxRaw);
         markEndpoint('fx', true);
+      }
+    } else if (/^\/api\/company\/([^/]+)\/workforce$/.test(pathname)) {
+      const m = pathname.match(/^\/api\/company\/([^/]+)\/workforce$/);
+      if (m && m[1]) {
+        const cid = decodeURIComponent(m[1]);
+        state.workforceByCompanyId[cid] = data;
+        state.activeCompanyPageId = cid;
+        markEndpoint('workforce', true);
+        setTimeout(annotateCompanyWorkforceOnPage, 200);
       }
     } else if (pathname.startsWith('/api/messages') || pathname.startsWith('/api/chat')) {
       setTimeout(scanChatDomSoon, 200);
@@ -2164,6 +2332,35 @@
         background: rgba(56,189,248,0.12); border-color: rgba(56,189,248,0.32);
         color: #7dd3fc; font-size: 10px;
       }
+      .ph-wf-summary {
+        margin: 10px 0 12px; padding: 11px 13px; border-radius: 12px;
+        background: linear-gradient(135deg, rgba(13,21,36,0.95), rgba(20,31,52,0.95));
+        border: 1px solid rgba(245,158,11,0.42);
+        font: 500 12px/1.45 Inter, system-ui, sans-serif; color: #e2e8f0;
+      }
+      .ph-wf-grid {
+        display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+        gap: 8px; margin-top: 8px;
+      }
+      .ph-wf-box {
+        padding: 8px 10px; border-radius: 9px;
+        background: rgba(9,14,25,0.78); border: 1px solid rgba(148,163,184,0.18);
+      }
+      .ph-wf-box.ok { border-color: rgba(16,185,129,0.45); }
+      .ph-wf-box.bad { border-color: rgba(239,68,68,0.5); }
+      .ph-wf-lbl { font-size: 10.5px; color: #94a3b8; font-weight: 700; }
+      .ph-wf-val { font-size: 14.5px; font-weight: 800; color: #f8fafc; margin-top: 2px; font-variant-numeric: tabular-nums; }
+      .ph-wf-sub { font-size: 10.5px; color: #94a3b8; margin-top: 2px; font-variant-numeric: tabular-nums; }
+      .ph-wf-badge {
+        display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap;
+        margin-top: 4px; padding: 2px 7px; border-radius: 6px;
+        font: 700 10.5px/1.35 Inter, system-ui, sans-serif;
+        font-variant-numeric: tabular-nums;
+      }
+      .ph-wf-badge.ok { background: rgba(16,185,129,0.16); border: 1px solid rgba(16,185,129,0.42); color: #6ee7b7; }
+      .ph-wf-badge.bad { background: rgba(239,68,68,0.18); border: 1px solid rgba(239,68,68,0.52); color: #fca5a5; }
+      .ph-wf-badge.share { background: rgba(56,189,248,0.15); border: 1px solid rgba(56,189,248,0.42); color: #7dd3fc; }
+      .ph-wf-badge.owner { background: rgba(245,158,11,0.16); border: 1px solid rgba(245,158,11,0.45); color: #fde68a; }
     `;
     (document.head || document.documentElement).appendChild(style);
   }
@@ -2761,32 +2958,38 @@
     if (!document.body) return;
     const active = getActiveTraining(state.me);
 
-    // Find active training status label ("BERLATIH KE LV ..." / "TRAINING TO LV ...")
-    const allEls = document.querySelectorAll('div, span, p');
-    for (const el of allEls) {
-      if (isInsideOurUi(el) || el.children.length > 3) continue;
+    // Match ONLY the exact leaf element ("BERLATIH KE LV 177") so parent wrappers never create duplicate badges!
+    const leafNodes = document.querySelectorAll('span, p, div');
+    const handledRows = new Set();
+    for (const el of leafNodes) {
+      if (isInsideOurUi(el) || el.children.length > 0) continue;
       const ownTxt = (el.textContent || '').trim();
-      if (!ownTxt || ownTxt.length > 80) continue;
+      if (!/^(?:BERLATIH\s+KE\s+LV|TRAINING\s+TO\s+LV)\s*\d+$/i.test(ownTxt)) continue;
 
-      if (/^(?:BERLATIH\s+KE\s+LV|TRAINING\s+TO\s+LV)\s*\d+/i.test(ownTxt)) {
-        const row = el.parentElement;
-        if (!row || !row.parentElement) continue;
-        let etaMs = active ? active.endsAtMs : 0;
-        if (!etaMs) {
-          const sec = parseDurationTextToSec(row.textContent || '');
-          if (sec > 0) etaMs = Date.now() + sec * 1000;
-        }
-        if (!etaMs) continue;
+      const row = el.parentElement;
+      if (!row || !row.parentElement || handledRows.has(row)) continue;
+      handledRows.add(row);
 
-        const labelText = `🕒 Selesai ${formatWibClock(etaMs)}`;
-        let badge = row.nextElementSibling;
-        if (!badge || !badge.classList.contains('ph-train-eta')) {
-          badge = document.createElement('div');
-          badge.className = 'ph-train-eta';
-          row.insertAdjacentElement('afterend', badge);
-        }
-        if (badge.textContent !== labelText) badge.textContent = labelText;
+      let etaMs = active ? active.endsAtMs : 0;
+      if (!etaMs) {
+        const sec = parseDurationTextToSec(row.innerText || row.textContent || '');
+        if (sec > 0) etaMs = Date.now() + sec * 1000;
       }
+      if (!etaMs) continue;
+
+      const labelText = `🕒 Selesai ${formatWibClock(etaMs)}`;
+      // Remove any stray duplicate badges inside the same stat block
+      const statCard = row.parentElement;
+      const existing = [...statCard.querySelectorAll('.ph-train-eta.active-eta')];
+      let badge = existing[0];
+      for (let i = 1; i < existing.length; i++) existing[i].remove();
+
+      if (!badge) {
+        badge = document.createElement('div');
+        badge.className = 'ph-train-eta active-eta';
+        row.insertAdjacentElement('afterend', badge);
+      }
+      if (badge.textContent !== labelText) badge.textContent = labelText;
     }
 
     // Also add subtle WIB finish-time preview on unstarted training buttons ("LATIH · LV ...")
@@ -2810,6 +3013,188 @@
     });
   }
 
+  function getEffectiveWageFxRate() {
+    const fx = state.localAndFx;
+    if (state.wageFxMode === 'mint') return fx.mintRate || 10;
+    if (state.wageFxMode === 'fx_buy') return fx.bestLocalPerGold || fx.bestSellGoldToLocal || fx.mintRate || 10;
+    // Default 'fx_sell': best rate selling Gold -> EUC on FX (or Bank mintRate 10 if FX not loaded)
+    return fx.bestSellGoldToLocal || fx.bestLocalPerGold || fx.mintRate || 10;
+  }
+
+  function buildWorkforceSummaryForCompany(companyId, snap) {
+    if (!companyId) return null;
+    const wf = state.workforceByCompanyId[companyId];
+    if (!wf || !Array.isArray(wf.workers)) return null;
+    const comp = state.companies.find((c) => c.id === companyId) || snap.rawCompany;
+    if (!comp) return null;
+
+    const isRaw = Core.isCompanyRaw(comp);
+    const prodItem = String(comp.produces || (isRaw ? 'IRON_RAW' : 'WEAPON')).toUpperCase();
+    const tier = String(comp.tier || 'T1').toUpperCase();
+    const slotKey = `${prodItem}:${tier}`;
+    const itemName = Core.itemDisplayName(prodItem, tier);
+    const marketPrice =
+      slotKey === snap.rawSlotKey
+        ? snap.rawPriceGold
+        : slotKey === snap.mfgSlotKey
+        ? snap.mfgPriceGold
+        : state.globalBook[slotKey]?.bestAsk || 0;
+    const netSellPriceGold = marketPrice * (1 - snap.taxes.effectiveExportTaxRate);
+    const req = isRaw ? { rawItem: '', unitsPerOutput: 0 } : Core.getRawInputForProduct(prodItem, tier);
+    const rawSlot = req.rawItem ? `${req.rawItem}:T1` : snap.rawSlotKey;
+    const rawPriceGold = rawSlot === snap.rawSlotKey ? snap.rawPriceGold : state.globalBook[rawSlot]?.bestAsk || snap.rawPriceGold;
+
+    const analysis = Core.calcWorkforceAnalysis({
+      workforce: wf,
+      ownerId: state.me?.id || '',
+      isRaw,
+      productionTaxRate: snap.taxes.prodTaxRate,
+      netSellPriceGold,
+      rawPerMfg: req.unitsPerOutput,
+      rawPriceGold,
+      localPerGold: getEffectiveWageFxRate(),
+      currencyCode: snap.taxes.currencyCode
+    });
+
+    return { comp, isRaw, itemName, marketPrice, netSellPriceGold, analysis };
+  }
+
+  // ---- Inline Workforce Profit/Loss Overlay directly on /company page ----
+  function annotateCompanyWorkforceOnPage() {
+    if (!window.location.pathname.startsWith('/company')) return;
+    if (!document.body) return;
+    const snap = buildSnapshot();
+    const cid =
+      state.activeCompanyPageId ||
+      (snap.rawCompany && state.workforceByCompanyId[snap.rawCompany.id] ? snap.rawCompany.id : '') ||
+      Object.keys(state.workforceByCompanyId)[0] ||
+      '';
+    const info = buildWorkforceSummaryForCompany(cid, snap);
+    if (!info) return;
+
+    const { comp, itemName, marketPrice, analysis } = info;
+    const cur = analysis.currency;
+
+    // 1. Insert or update summary card right above the workforce search box ("Cari nama")
+    const searchInput =
+      document.querySelector('input[placeholder*="Cari nama" i], input[placeholder*="Search name" i]');
+    if (searchInput) {
+      const searchRow = searchInput.closest('div.flex') || searchInput.parentElement;
+      if (searchRow && searchRow.parentElement) {
+        let card = searchRow.parentElement.querySelector(':scope > .ph-wf-summary');
+        if (!card) {
+          card = document.createElement('div');
+          card.className = 'ph-wf-summary';
+          searchRow.insertAdjacentElement('beforebegin', card);
+        }
+        const sig = `${cid}|${analysis.allEmployees.profitGold.toFixed(2)}|${analysis.localPerGold.toFixed(2)}|${marketPrice.toFixed(3)}|${state.wageFxMode}`;
+        if (card.dataset.phSig !== sig) {
+          card.dataset.phSig = sig;
+          const wEmp = analysis.wageWorkers;
+          const sEmp = analysis.shareWorkers;
+          const allEmp = analysis.allEmployees;
+          const warnHtml =
+            wEmp.unprofitableCount > 0
+              ? `<span style="color:#fca5a5;font-weight:800;">⚠️ Ada ${wEmp.unprofitableCount} pegawai upah yang merugi!</span>`
+              : `<span style="color:#6ee7b7;font-weight:800;">✅ Semua pegawai upah menguntungkan!</span>`;
+
+          card.innerHTML = `
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <div>
+                <strong style="color:#fde68a;font-size:13px;">📊 Analisis Untung/Rugi Pegawai · ${esc(comp.name)} (${analysis.windowDays} Hari Terakhir)</strong>
+                <div style="font-size:11px;color:#94a3b8;margin-top:2px;">
+                  Harga ${esc(itemName)}: <strong style="color:#fbbf24;">${fmtEmas(marketPrice)}</strong> · Kurs upah: <strong>${fmtDec(analysis.localPerGold, 2)} ${esc(cur)} = 1 Emas</strong> · ${warnHtml}
+                </div>
+              </div>
+              <select class="ph-c-sel" id="ph-page-wf-fx" style="height:26px;" aria-label="Pilih kurs konversi upah">
+                <option value="fx_sell" ${state.wageFxMode === 'fx_sell' ? 'selected' : ''}>Kurs Valas (${fmtDec(state.localAndFx.bestSellGoldToLocal || state.localAndFx.bestLocalPerGold || 10, 2)} ${esc(cur)}/Emas)</option>
+                <option value="mint" ${state.wageFxMode === 'mint' ? 'selected' : ''}>Kurs Bank Dunia (${fmtDec(state.localAndFx.mintRate || 10, 0)} ${esc(cur)}/Emas)</option>
+                ${state.localAndFx.bestLocalPerGold > 0 ? `<option value="fx_buy" ${state.wageFxMode === 'fx_buy' ? 'selected' : ''}>Valas Beli Emas (${fmtDec(state.localAndFx.bestLocalPerGold, 2)} ${esc(cur)}/Emas)</option>` : ''}
+              </select>
+            </div>
+            <div class="ph-wf-grid">
+              <div class="ph-wf-box ${wEmp.profitGold >= 0 ? 'ok' : 'bad'}">
+                <div class="ph-wf-lbl">💵 Pegawai Upah ${esc(cur)} (${wEmp.count} orang)</div>
+                <div class="ph-wf-val" style="color:${wEmp.profitGold >= 0 ? '#34d399' : '#f87171'};">${fmtSignedEmas(wEmp.profitGold, 1)}</div>
+                <div class="ph-wf-sub">Margin ${fmtDec(wEmp.marginPct, 1)}% · Hasil ${fmtInt(wEmp.ownerNetUnits)} unit · Gaji ${fmtInt(wEmp.wageLocal)} ${esc(cur)} (~${fmtEmas(wEmp.wageCostGold, 0)})</div>
+              </div>
+              <div class="ph-wf-box ok">
+                <div class="ph-wf-lbl">🤝 Pegawai Bagi Hasil (${sEmp.count} orang)</div>
+                <div class="ph-wf-val" style="color:#38bdf8;">${fmtSignedEmas(sEmp.profitGold, 1)}</div>
+                <div class="ph-wf-sub">Bagian kamu: ${fmtInt(sEmp.ownerNetUnits)} unit (dari total ${fmtInt(sEmp.grossUnits)}) · Biaya gaji 0 ${esc(cur)}</div>
+              </div>
+              <div class="ph-wf-box ${allEmp.profitGold >= 0 ? 'ok' : 'bad'}">
+                <div class="ph-wf-lbl">🏆 Total Untung dari Semua Pegawai</div>
+                <div class="ph-wf-val" style="color:${allEmp.profitGold >= 0 ? '#fbbf24' : '#f87171'};">${fmtSignedEmas(allEmp.profitGold, 1)}</div>
+                <div class="ph-wf-sub">~${fmtSignedEmas(allEmp.profitGold / Math.max(1, analysis.windowDays), 1)} / hari (di luar kerja kamu sendiri)</div>
+              </div>
+            </div>
+          `;
+          const selFx = card.querySelector('#ph-page-wf-fx');
+          if (selFx) {
+            selFx.addEventListener('change', () => {
+              state.wageFxMode = selFx.value;
+              savePrefs({ wageFxMode: selFx.value });
+              annotateCompanyWorkforceOnPage();
+              scheduleRender();
+            });
+          }
+        }
+      }
+    }
+
+    // 2. Annotate each worker row on /company page by matching worker name
+    const rowByName = new Map();
+    for (const r of analysis.rows) rowByName.set(String(r.name || '').trim().toLowerCase(), r);
+
+    const workerLinksOrNames = document.querySelectorAll('a[href*="/profile/"], div, span');
+    const seenRowEls = new Set();
+    for (const el of workerLinksOrNames) {
+      if (isInsideOurUi(el) || el.children.length > 2) continue;
+      const txt = (el.textContent || '').trim().toLowerCase();
+      if (!txt || !rowByName.has(txt)) continue;
+      const worker = rowByName.get(txt);
+      // Locate the table row wrapping this worker (must contain shifts/units info or BERHENTIKAN/EUC)
+      let rowEl = el.parentElement;
+      for (let d = 0; d < 5 && rowEl; d++) {
+        const rTxt = rowEl.textContent || '';
+        if (/(?:EUC|NAM|SAM|AFR|ASI|OCE|unit disimpan|BERHENTIKAN|giliran)/i.test(rTxt) && rowEl.offsetWidth > 320) {
+          break;
+        }
+        rowEl = rowEl.parentElement;
+      }
+      if (!rowEl || seenRowEls.has(rowEl)) continue;
+      seenRowEls.add(rowEl);
+
+      // Attach badge right under the worker name cell so layout never breaks
+      const nameBlock = el.parentElement || el;
+      let badge = nameBlock.querySelector(':scope > .ph-wf-badge');
+      if (!badge) {
+        badge = document.createElement('div');
+        badge.className = 'ph-wf-badge';
+        nameBlock.appendChild(badge);
+      }
+
+      let cls = 'ph-wf-badge ok';
+      let label = '';
+      if (worker.mode === 'OWNER') {
+        cls = 'ph-wf-badge owner';
+        label = `👑 Milik sendiri · ${fmtInt(worker.ownerNetUnits)} bersih (${fmtEmas(worker.revenueGold, 0)})`;
+      } else if (worker.mode === 'SHARE') {
+        cls = 'ph-wf-badge share';
+        label = `🤝 Untung bagi hasil kamu: ${fmtSignedEmas(worker.profitGold, 1)} (${fmtInt(worker.ownerNetUnits)} unit)`;
+      } else if (worker.isProfitable && worker.isRateSafe) {
+        cls = 'ph-wf-badge ok';
+        label = `✅ Untung ${fmtSignedEmas(worker.profitGold, 1)} (Margin ${fmtDec(worker.marginPct, 0)}%) · Maks upah aman ${fmtDec(worker.maxSafeWageLocalPer10E, 1)} ${cur}`;
+      } else {
+        cls = 'ph-wf-badge bad';
+        label = `⚠️ ${worker.profitGold < 0 ? `RUGI ${fmtSignedEmas(worker.profitGold, 1)}` : `Upah ${fmtDec(worker.rateLocalPer10E, 2)} > batas aman`} · Maks upah aman ${fmtDec(worker.maxSafeWageLocalPer10E, 1)} ${cur}`;
+      }
+      if (badge.className !== cls) badge.className = cls;
+      if (badge.textContent !== label) badge.textContent = label;
+    }
+  }
+
   function scanChatDomNow() {
     if (!document.body) return;
     injectChatPageStyles();
@@ -2824,6 +3209,7 @@
     attachArticleTranslator();
     attachArticleCommentsTranslator();
     annotateTrainingClockOnPage();
+    annotateCompanyWorkforceOnPage();
   }
 
   function isInsideOurUi(node) {
@@ -2839,7 +3225,9 @@
         cur.classList?.contains('ph-art-title-tr') ||
         cur.classList?.contains('ph-art-body-tr') ||
         cur.classList?.contains('ph-comments-tr-btn') ||
-        cur.classList?.contains('ph-train-eta')
+        cur.classList?.contains('ph-train-eta') ||
+        cur.classList?.contains('ph-wf-summary') ||
+        cur.classList?.contains('ph-wf-badge')
       ) {
         return true;
       }
@@ -2995,9 +3383,15 @@
 
       const stage3 = [...statesToFetch].map((sid) => apiGet(`/api/states/${encodeURIComponent(sid)}`));
       if (currencyCode) stage3.push(apiGet(`/api/fx/${encodeURIComponent(currencyCode)}`));
+      // Also fetch 7-day workforce data for user's selected factories so employee profit analysis is always ready!
+      if (rawCompany?.id) stage3.push(apiGet(`/api/company/${encodeURIComponent(rawCompany.id)}/workforce`));
+      if (mfgCompany?.id && mfgCompany.id !== rawCompany?.id) {
+        stage3.push(apiGet(`/api/company/${encodeURIComponent(mfgCompany.id)}/workforce`));
+      }
       await Promise.allSettled(stage3);
 
       scrapeEnergyDrinksFromDom();
+      annotateCompanyWorkforceOnPage();
       state.lastSyncAt = Date.now();
     } catch (err) {
       state.lastError = String(err && err.message ? err.message : err);
@@ -4111,7 +4505,100 @@
             : ''
         }
       </details>
+
+      ${renderWorkforceFoldHtml(s)}
     `;
+  }
+
+  function renderWorkforceFoldHtml(s) {
+    const owned = state.companies.filter((c) => !state.me?.id || c.ownerId === state.me.id);
+    const chosenId =
+      state.selectedWorkforceCompanyId ||
+      (s.rawCompany && state.workforceByCompanyId[s.rawCompany.id] ? s.rawCompany.id : '') ||
+      state.activeCompanyPageId ||
+      s.rawCompany?.id ||
+      '';
+    const info = buildWorkforceSummaryForCompany(chosenId, s);
+    const compOpts = owned
+      .map(
+        (c) =>
+          `<option value="${esc(c.id)}" ${c.id === chosenId ? 'selected' : ''}>${esc(c.name)} (${esc(
+            Core.itemDisplayName(c.produces, c.tier)
+          )})</option>`
+      )
+      .join('');
+
+    if (!info) {
+      return `
+        <details class="fold">
+          <summary>👷 Analisis Untung/Rugi Pegawai Pabrik (7 Hari)</summary>
+          <div class="tiny">Klik <strong>↻ Perbarui</strong> atau buka halaman <code>/company</code> untuk memuat daftar pegawai pabrikmu.</div>
+        </details>`;
+    }
+
+    const { analysis, itemName, marketPrice } = info;
+    const cur = analysis.currency;
+    const wEmp = analysis.wageWorkers;
+    const sEmp = analysis.shareWorkers;
+    const empRows = analysis.rows
+      .filter((r) => r.mode !== 'OWNER')
+      .slice(0, 15)
+      .map((r) => {
+        const typeLbl =
+          r.mode === 'SHARE'
+            ? `Bagi hasil (${fmtInt(r.ownerNetUnits)} unit)`
+            : `Upah ${fmtDec(r.rateLocalPer10E, 2)} ${cur} · maks aman ${fmtDec(r.maxSafeWageLocalPer10E, 1)}`;
+        return `<tr>
+          <td>
+            <strong>${esc(r.name)}</strong>
+            <div class="tiny">${esc(typeLbl)}</div>
+          </td>
+          <td class="r num">
+            <strong class="${r.profitGold >= 0 ? 'pos' : 'neg'}">${fmtSignedEmas(r.profitGold, 1)}</strong>
+            <div class="tiny">${r.mode === 'SHARE' ? 'Biaya 0' : `Margin ${fmtDec(r.marginPct, 0)}%`}</div>
+          </td>
+        </tr>`;
+      })
+      .join('');
+
+    return `
+      <details class="fold">
+        <summary>👷 Analisis Untung/Rugi Pegawai (${analysis.windowDays} Hari · ${fmtSignedEmas(analysis.allEmployees.profitGold, 0)})</summary>
+        <div class="row" style="margin-bottom:8px;">
+          <div class="field">
+            <label for="sel-wf-comp">Pabrik</label>
+            <select id="sel-wf-comp">${compOpts}</select>
+          </div>
+          <div class="field">
+            <label for="sel-wf-fx">Kurs Upah (${esc(cur)} / Emas)</label>
+            <select id="sel-wf-fx">
+              <option value="fx_sell" ${state.wageFxMode === 'fx_sell' ? 'selected' : ''}>Valas (${fmtDec(state.localAndFx.bestSellGoldToLocal || state.localAndFx.bestLocalPerGold || 10, 2)})</option>
+              <option value="mint" ${state.wageFxMode === 'mint' ? 'selected' : ''}>Bank Dunia (${fmtDec(state.localAndFx.mintRate || 10, 0)})</option>
+              ${state.localAndFx.bestLocalPerGold > 0 ? `<option value="fx_buy" ${state.wageFxMode === 'fx_buy' ? 'selected' : ''}>Valas Beli (${fmtDec(state.localAndFx.bestLocalPerGold, 2)})</option>` : ''}
+            </select>
+          </div>
+        </div>
+        <div class="kpi-grid cols-2" style="margin-bottom:8px;">
+          <div class="kpi">
+            <div class="kpi-label">Pegawai Upah ${esc(cur)} (${wEmp.count})</div>
+            <div class="kpi-val num ${wEmp.profitGold >= 0 ? 'pos' : 'neg'}">${fmtSignedEmas(wEmp.profitGold, 0)}</div>
+            <div class="kpi-sub">Margin ${fmtDec(wEmp.marginPct, 1)}% · Gaji ${fmtInt(wEmp.wageLocal)} ${esc(cur)}</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">Pegawai Bagi Hasil (${sEmp.count})</div>
+            <div class="kpi-val num sky">${fmtSignedEmas(sEmp.profitGold, 0)}</div>
+            <div class="kpi-sub">Bagian kamu: ${fmtInt(sEmp.ownerNetUnits)} ${esc(itemName)}</div>
+          </div>
+        </div>
+        <div class="tiny" style="margin-bottom:6px;">
+          Basis harga ${esc(itemName)}: <strong>${fmtEmas(marketPrice)}</strong> · Di halaman <code>/company</code> analisis ini juga muncul langsung di setiap baris pegawai.
+        </div>
+        ${
+          empRows
+            ? `<table><thead><tr><th>Pegawai</th><th class="r">Untung Kamu (7h)</th></tr></thead><tbody>${empRows}</tbody></table>`
+            : `<div class="tiny">Belum ada aktivitas pegawai dalam 7 hari terakhir.</div>`
+        }
+      </details>`;
   }
 
   // ---- TAB 3: SERANGAN ----
@@ -4598,6 +5085,18 @@
       } else if (el.id === 'chk-wto-buyer') {
         state.assumeWtoBuyer = Boolean(el.checked);
         savePrefs({ assumeWtoBuyer: state.assumeWtoBuyer });
+        renderUI();
+      } else if (el.id === 'sel-wf-comp') {
+        state.selectedWorkforceCompanyId = el.value;
+        savePrefs({ selectedWorkforceCompanyId: el.value });
+        if (el.value && !state.workforceByCompanyId[el.value]) {
+          apiGet(`/api/company/${encodeURIComponent(el.value)}/workforce`).catch(() => {});
+        }
+        renderUI();
+      } else if (el.id === 'sel-wf-fx') {
+        state.wageFxMode = el.value;
+        savePrefs({ wageFxMode: el.value });
+        annotateCompanyWorkforceOnPage();
         renderUI();
       } else if (el.id === 'chk-tr-auto') {
         state.trAutoEnabled = Boolean(el.checked);
