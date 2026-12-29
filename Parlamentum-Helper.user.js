@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Parlamentum Helper — Hitung Hasil, Untung, Serangan & Terjemah Chat
 // @namespace    https://posnew.com/tools
-// @version      1.6.2
-// @description  Alat bantu real-time untuk Parlamentum.org (Bahasa Indonesia simpel & jelas): hitung hasil Besi & Senjata T1 dari Minuman Energi (termasuk lembur 12.500+), kalkulator untung Emas & margin setelah pajak negara + saran harga jual, analisis untung/rugi pegawai pabrik, kalkulator serangan, jam selesai latihan WIB, terjemahan 1-klik baca & tulis artikel pers (Alt+T), terjemahan chat & DM (/messages), serta tombol Sembunyikan/Recall tampilan translate.
+// @version      1.7.0
+// @description  Alat bantu real-time untuk Parlamentum.org (Bahasa Indonesia simpel & jelas): hitung hasil Besi & Senjata T1 dari Minuman Energi (termasuk lembur 12.500+), kalkulator untung Emas & margin + penasihat harga jual berbasis arus kas & anti-latihan putus (Emas, EUC, Minuman Energi) + perencana jadwal latihan & tidur WIB, analisis untung/rugi pegawai pabrik, kalkulator serangan, terjemahan 1-klik baca & tulis artikel pers (Alt+T), serta terjemahan chat & DM (/messages).
 // @author       Ikhsan Radiansyah (PosNew Hub)
 // @match        https://parlamentum.org/*
 // @downloadURL  https://posnew.com/Parlamentum-Helper.user.js
@@ -1394,6 +1394,459 @@
     return summary;
   }
 
+  /**
+   * Extracts local currency balance (e.g. EUC) defensively from /api/me payload.
+   */
+  function extractLocalCurrencyFromMe(me, currencyCode) {
+    if (!me || typeof me !== 'object') return null;
+    const code = String(currencyCode || 'EUC').toUpperCase();
+    const parseAmt = (val) => {
+      if (val === null || val === undefined || val === '') return null;
+      const n = Number(val);
+      if (!Number.isFinite(n)) return null;
+      // Parlamentum stores currency balances as centi-unit strings (like gold: "179415" -> 1794.15)
+      return typeof val === 'string' && /^\d+$/.test(val.trim()) ? n / 100 : n;
+    };
+
+    const maps = [me.currencies, me.wallets, me.wallet, me.balances, me.currencyBalances];
+    for (const box of maps) {
+      if (!box) continue;
+      if (Array.isArray(box)) {
+        for (const item of box) {
+          if (!item || typeof item !== 'object') continue;
+          const k = String(item.currencyCode || item.currency || item.code || '').toUpperCase();
+          if (k === code) {
+            const p = parseAmt(item.amount ?? item.balance ?? item.value ?? item.centi);
+            if (p !== null) return Math.max(0, p);
+          }
+        }
+      } else if (typeof box === 'object') {
+        for (const [k, v] of Object.entries(box)) {
+          if (k.toUpperCase() === code) {
+            const p = typeof v === 'object' && v !== null
+              ? parseAmt(v.amount ?? v.balance ?? v.value ?? v.centi)
+              : parseAmt(v);
+            if (p !== null) return Math.max(0, p);
+          }
+        }
+      }
+    }
+    if (me[code] !== undefined) {
+      const p = parseAmt(me[code]);
+      if (p !== null) return Math.max(0, p);
+    }
+    return null;
+  }
+
+  /**
+   * Computes cashflow-aware & zero-idle-training pricing advice.
+   * Balances: current Gold, local currency (EUC->Gold via FX), Energy Drink runway,
+   * next training gold cost & deadline, and active market listings.
+   */
+  function calcCashflowPricingAdvisor(opts) {
+    const goldNow = Math.max(0, toNum(opts.goldNow, 0));
+    const localBalance = Math.max(0, toNum(opts.localBalance, 0));
+    const fxBuyGoldRate = Math.max(0, toNum(opts.fxBuyGoldRate, 0)); // EUC needed to buy 1 Gold on FX
+    const localGoldEq = fxBuyGoldRate > 0 ? localBalance / fxBuyGoldRate : 0;
+    const energyDrinks = Math.max(0, toNum(opts.energyDrinks, 0));
+    const threshold = Math.max(1000, toNum(opts.threshold, 12500));
+    const remainToThreshold = Math.max(0, toNum(opts.remainToThreshold, 0));
+    const edCostGold = Math.max(0.01, toNum(opts.edCostGold, 0.1));
+    const secToTrainingEnd = toNum(opts.secToTrainingEnd, 0); // 0 if idle right now
+    const isTrainingActive = Boolean(opts.isTrainingActive);
+    const nextTrainCostGold = Math.max(1, toNum(opts.nextTrainCostGold, 150));
+    const secondTrainCostGold = Math.max(1, toNum(opts.secondTrainCostGold, nextTrainCostGold + 1));
+    const rawRec = opts.rawRec || { breakEven: 0.04, targetPrice: 0.05, recommended: 0.05 };
+    const mfgRec = opts.mfgRec || { breakEven: 0.35, targetPrice: 0.55, recommended: 0.56 };
+    const rawBestAsk = Math.max(0, toNum(opts.rawBestAsk, 0));
+    const mfgBestAsk = Math.max(0, toNum(opts.mfgBestAsk, 0));
+    const rawHppPerUnit = Math.max(0, toNum(opts.rawHppPerUnit, 0));
+    const mfgHppPerUnit = Math.max(0, toNum(opts.mfgHppPerUnit, 0));
+    const rawBuyback = Math.max(0, toNum(opts.rawBuyback, 0));
+    const exportTaxRate = Math.max(0, Math.min(0.99, toNum(opts.exportTaxRate, 0)));
+    const activeListingsGoldAtBest = Math.max(0, toNum(opts.activeListingsGoldAtBest, 0));
+    const activeListingsTotalGold = Math.max(0, toNum(opts.activeListingsTotalGold, 0));
+    const hasUndercutListing = Boolean(opts.hasUndercutListing);
+    const mfgUnits24h = Math.max(0, toNum(opts.mfgUnits24h, 0));
+    const rawUnits24h = Math.max(0, toNum(opts.rawUnits24h, 0));
+
+    const goldShortfall = Math.max(0, nextTrainCostGold - goldNow);
+    const goldShortfallCeil = goldShortfall > 0 ? Math.ceil(goldShortfall) : 0;
+    const safeEdSpendGold = Math.max(0, goldNow - nextTrainCostGold);
+    const safeEdSpendGoldFloor = Math.floor(safeEdSpendGold);
+    const safeEdBuyCount = Math.floor(safeEdSpendGoldFloor / edCostGold);
+    const drinksRunwayDays = energyDrinks / threshold;
+    const hoursLeft = isTrainingActive ? secToTrainingEnd / 3600 : 0;
+
+    // EUC needed on FX to cover exact shortfall (if user wants instant backup)
+    const eucNeededForShortfall = fxBuyGoldRate > 0 ? Math.ceil(goldShortfall * fxBuyGoldRate) : 0;
+    const canCoverWithEuc = localGoldEq >= goldShortfall && goldShortfall > 0;
+
+    // Determine urgency mode
+    let mode = 'MAX_PROFIT'; // 'URGENT' | 'PREPARE' | 'RESTOCK_ED' | 'MAX_PROFIT'
+    if (goldShortfall > 0 && (!isTrainingActive || hoursLeft <= 1.5)) {
+      mode = 'URGENT';
+    } else if (goldShortfall > 0) {
+      mode = 'PREPARE';
+    } else if (energyDrinks < Math.max(2500, remainToThreshold)) {
+      mode = 'RESTOCK_ED';
+    } else if (goldNow < nextTrainCostGold + secondTrainCostGold * 0.5 && drinksRunwayDays < 0.7) {
+      mode = 'RESTOCK_ED';
+    } else {
+      mode = 'MAX_PROFIT';
+    }
+
+    // Choose context-aware recommended prices for RAW & MFG
+    const taxDiv = Math.max(0.01, 1 - exportTaxRate);
+    const fastMfgPrice =
+      mfgBestAsk > 0.01
+        ? Math.max(mfgRec.breakEven, roundCent(mfgBestAsk - 0.01))
+        : mfgRec.recommended;
+    const fastRawPrice =
+      rawBestAsk > 0.01 && roundCent(rawBestAsk - 0.01) >= rawRec.breakEven * 1.05
+        ? roundCent(rawBestAsk - 0.01)
+        : rawBestAsk >= rawRec.breakEven
+        ? roundCent(rawBestAsk)
+        : rawRec.breakEven;
+
+    let advisedMfgPrice = mfgRec.recommended;
+    let advisedRawPrice = rawRec.recommended;
+    let pricingStyle = 'Seimbang';
+
+    if (mode === 'URGENT') {
+      advisedMfgPrice = fastMfgPrice;
+      advisedRawPrice = fastRawPrice;
+      pricingStyle = 'Cair Cepat (Undercut -0,01)';
+    } else if (mode === 'PREPARE') {
+      advisedMfgPrice = mfgBestAsk >= mfgRec.breakEven ? roundCent(mfgBestAsk) : mfgRec.breakEven;
+      advisedRawPrice = rawBestAsk >= rawRec.breakEven ? roundCent(rawBestAsk) : rawRec.breakEven;
+      pricingStyle = 'Ikuti Termurah Pasar (Antre Depan)';
+    } else if (mode === 'RESTOCK_ED') {
+      advisedMfgPrice = mfgBestAsk >= mfgRec.breakEven ? roundCent(mfgBestAsk) : mfgRec.recommended;
+      advisedRawPrice = rawBestAsk >= rawRec.breakEven ? roundCent(rawBestAsk) : rawRec.recommended;
+      pricingStyle = 'Laku Cepat untuk Isi Stok Minuman';
+    } else {
+      advisedMfgPrice = Math.max(mfgBestAsk, mfgRec.targetPrice);
+      advisedRawPrice = Math.max(rawBestAsk, rawRec.targetPrice);
+      pricingStyle = 'Santai Kejar Margin Maksimal';
+    }
+
+    // How many units need to sell to cover shortfall + margin at advised prices
+    const netPerMfg = advisedMfgPrice * taxDiv;
+    const netPerRaw = advisedRawPrice * taxDiv;
+    const advisedMfgMarginPct =
+      mfgHppPerUnit > 0 && netPerMfg > 0 ? calcMarginPct(netPerMfg - mfgHppPerUnit, netPerMfg) : 0;
+    const advisedRawMarginPct =
+      rawHppPerUnit > 0 && netPerRaw > 0 ? calcMarginPct(netPerRaw - rawHppPerUnit, netPerRaw) : 0;
+    const mfgUnitsNeeded = goldShortfall > 0 && netPerMfg > 0 ? Math.ceil(goldShortfall / netPerMfg) : 0;
+    const rawUnitsNeeded = goldShortfall > 0 && netPerRaw > 0 ? Math.ceil(goldShortfall / netPerRaw) : 0;
+    const rawBuybackUnitsNeeded = goldShortfall > 0 && rawBuyback > 0 ? Math.ceil(goldShortfall / rawBuyback) : 0;
+
+    // Estimate market absorption speed (minutes to sell needed units at 24h market pace)
+    const mfgPerHour = mfgUnits24h / 24;
+    const rawPerHour = rawUnits24h / 24;
+    const estMfgSellMinutes = mfgUnitsNeeded > 0 && mfgPerHour > 0 ? Math.ceil((mfgUnitsNeeded / mfgPerHour) * 60) : 0;
+    const estRawSellMinutes = rawUnitsNeeded > 0 && rawPerHour > 0 ? Math.ceil((rawUnitsNeeded / rawPerHour) * 60) : 0;
+
+    return {
+      mode,
+      pricingStyle,
+      goldNow,
+      localBalance,
+      localGoldEq,
+      fxBuyGoldRate,
+      energyDrinks,
+      drinksRunwayDays,
+      isTrainingActive,
+      hoursLeft,
+      nextTrainCostGold,
+      goldShortfall,
+      goldShortfallCeil,
+      safeEdSpendGold,
+      safeEdSpendGoldFloor,
+      safeEdBuyCount,
+      eucNeededForShortfall,
+      canCoverWithEuc,
+      activeListingsGoldAtBest,
+      activeListingsTotalGold,
+      hasUndercutListing,
+      advisedMfgPrice,
+      advisedRawPrice,
+      advisedMfgMarginPct,
+      advisedRawMarginPct,
+      fastMfgPrice,
+      fastRawPrice,
+      mfgUnitsNeeded,
+      rawUnitsNeeded,
+      rawBuybackUnitsNeeded,
+      estMfgSellMinutes,
+      estRawSellMinutes
+    };
+  }
+
+  /**
+   * Parses "HH:MM" or "HH.MM" into minutes from 00:00 (0..1439).
+   */
+  function parseClockMinutes(str, fallbackMin) {
+    const m = String(str || '').trim().match(/^(\d{1,2})[:.](\d{2})$/);
+    if (!m) return fallbackMin;
+    const h = Number(m[1]);
+    const min = Number(m[2]);
+    if (!Number.isFinite(h) || !Number.isFinite(min) || h < 0 || h > 23 || min < 0 || min > 59) return fallbackMin;
+    return h * 60 + min;
+  }
+
+  /**
+   * Exact Parlamentum training duration formula (verified against book.parlamentum.org):
+   * baseSec = max(1, round(0.2894 * n^2.5 / (1 + 0.01 * S_edu)))
+   * totalDisc = 0.25*(regEdu/10)*(regElec/10)*crown + (liberalism ? 0.15 : 0) + convoyAcademy + (premium ? 0.10 : 0)
+   * finalSec = max(1, round(baseSec * max(0.10, 1 - totalDisc)))
+   */
+  function calcTrainingDurationSec(opts) {
+    const n = Math.max(1, toNum(opts.targetLevel, 1));
+    const edu = Math.max(0, toNum(opts.education, 0));
+    const regEdu = Math.max(0, Math.min(10, toNum(opts.regionEducationIndex, 0)));
+    const regElec = Math.max(0, Math.min(10, toNum(opts.regionElectricityIndex, 0)));
+    const crown = calcCrownMultiplier(opts.cityRank);
+    const libDisc = opts.isLiberalism ? 0.15 : 0;
+    const convoyDisc = Math.max(0, Math.min(0.1, toNum(opts.convoyAcademyDiscount, 0)));
+    const premDisc = opts.isPremium ? 0.1 : 0;
+
+    const baseSec = Math.max(1, Math.round((0.2894 * Math.pow(n, 2.5)) / (1 + 0.01 * edu)));
+    const regionDisc = 0.25 * (regEdu / 10) * (regElec / 10) * crown;
+    const totalDisc = regionDisc + libDisc + convoyDisc + premDisc;
+    const finalMult = Math.max(0.1, 1 - totalDisc);
+    const finalSec = Math.max(1, Math.round(baseSec * finalMult));
+    return { baseSec, finalSec, regionDisc, libDisc, convoyDisc, premDisc, totalDisc, finalMult };
+  }
+
+  /**
+   * Multi-step sleep-aware training scheduler (WIB / UTC+7) balancing zero overnight idle
+   * with personal stat goals (Economy target, Merc Strength priority, Night Education slot).
+   */
+  function calcTrainingSleepPlan(opts) {
+    const WIB_OFFSET_MS = 7 * 3600 * 1000;
+    const nowMs = toNum(opts.nowMs, Date.now());
+    const activeTraining = opts.activeTraining || null;
+    const curStats = {
+      strength: Math.max(0, Math.floor(toNum(opts.strength, 0))),
+      economy: Math.max(0, Math.floor(toNum(opts.economy, 0))),
+      education: Math.max(0, Math.floor(toNum(opts.education, 0)))
+    };
+    const postStats = { ...curStats };
+    const hasActive = Boolean(activeTraining && Number.isFinite(activeTraining.endsAtMs) && activeTraining.endsAtMs > nowMs);
+    if (hasActive && activeTraining.key && postStats[activeTraining.key] !== undefined) {
+      postStats[activeTraining.key] = Math.max(postStats[activeTraining.key], toNum(activeTraining.targetLv, postStats[activeTraining.key] + 1));
+    }
+
+    const durEnv = opts.durEnv || {};
+    const sleepMin = parseClockMinutes(opts.sleepTime, 22 * 60);
+    const wakeMin = parseClockMinutes(opts.wakeTime, 5 * 60 + 10);
+    const sleepDurMin = wakeMin <= sleepMin ? 1440 - sleepMin + wakeMin : wakeMin - sleepMin;
+    const targetEco = Math.max(1, Math.floor(toNum(opts.targetEco, 190)));
+    const targetEdu = Math.max(1, Math.floor(toNum(opts.targetEdu, 190)));
+    const targetStr = Math.max(1, Math.floor(toNum(opts.targetStr, 300)));
+    const allowNightEdu = opts.allowNightEdu !== undefined ? Boolean(opts.allowNightEdu) : true;
+    const dayFocus = opts.dayFocus || 'auto'; // 'auto' | 'strength_first' | 'economy_first' | 'anti_idle'
+
+    const wibDayStartMs = (ms) => {
+      const shifted = ms + WIB_OFFSET_MS;
+      const mod = ((shifted % 86400000) + 86400000) % 86400000;
+      return shifted - mod - WIB_OFFSET_MS;
+    };
+    const getWindow = (refMs) => {
+      const day0 = wibDayStartMs(refMs);
+      const prevSleep = day0 - 86400000 + sleepMin * 60000;
+      const prevWake = prevSleep + sleepDurMin * 60000;
+      if (refMs < prevWake) return { sleepStartMs: prevSleep, wakeMs: prevWake };
+      const todaySleep = day0 + sleepMin * 60000;
+      return { sleepStartMs: todaySleep, wakeMs: todaySleep + sleepDurMin * 60000 };
+    };
+
+    const labels = { strength: 'Kekuatan', economy: 'Ekonomi', education: 'Pendidikan' };
+    const keys = ['strength', 'economy', 'education'];
+
+    // Live single-step durations right after active training finishes
+    const statDurations = {};
+    let discountSummary = null;
+    for (const k of keys) {
+      const nextLv = postStats[k] + 1;
+      const d = calcTrainingDurationSec({ ...durEnv, targetLevel: nextLv, education: postStats.education });
+      if (!discountSummary) discountSummary = d;
+      statDurations[k] = { key: k, label: labels[k], nextLv, costGold: nextLv, durationSec: d.finalSec };
+    }
+
+    const rawNextMs = hasActive ? activeTraining.endsAtMs : nowMs;
+    const curWin = getWindow(nowMs);
+    let planStartMs = rawNextMs;
+    let targetSleepStartMs = curWin.sleepStartMs;
+    let targetWakeMs = curWin.wakeMs;
+    let activeEndsDuringSleep = false;
+    let tonightIdleMin = 0;
+    let singleNightMode = false;
+
+    if (nowMs < curWin.sleepStartMs && rawNextMs >= curWin.sleepStartMs) {
+      // Active training already spans into tonight's sleep! Plan tomorrow starting at wake time.
+      activeEndsDuringSleep = true;
+      tonightIdleMin = Math.max(0, Math.round((curWin.wakeMs - rawNextMs) / 60000));
+      planStartMs = Math.max(rawNextMs, curWin.wakeMs);
+      const nextWin = getWindow(planStartMs);
+      targetSleepStartMs = nextWin.sleepStartMs;
+      targetWakeMs = nextWin.wakeMs;
+    } else if (nowMs >= curWin.sleepStartMs && nowMs < curWin.wakeMs) {
+      if (rawNextMs <= nowMs + 20 * 60000) {
+        // User is currently awake during sleep hours and can click right away -> pick best overnight slot
+        singleNightMode = true;
+        planStartMs = rawNextMs;
+        targetSleepStartMs = curWin.sleepStartMs;
+        targetWakeMs = curWin.wakeMs;
+      } else {
+        activeEndsDuringSleep = true;
+        tonightIdleMin = Math.max(0, Math.round((curWin.wakeMs - rawNextMs) / 60000));
+        planStartMs = Math.max(rawNextMs, curWin.wakeMs);
+        const nextWin = getWindow(planStartMs);
+        targetSleepStartMs = nextWin.sleepStartMs;
+        targetWakeMs = nextWin.wakeMs;
+      }
+    }
+
+    const candidates = [];
+    const evalChain = (steps) => {
+      const last = steps[steps.length - 1];
+      const sleepIdleMin = Math.max(0, Math.round((targetWakeMs - last.endMs) / 60000));
+      const spanMin = Math.max(1, (Math.max(targetWakeMs, last.endMs) - planStartMs) / 60000);
+      const activeMin = (last.endMs - planStartMs) / 60000;
+      const efficiencyPct = Math.min(100, (activeMin / spanMin) * 100);
+
+      let sumGoal = 0;
+      for (const st of steps) {
+        if (st.key === 'strength') {
+          const base =
+            dayFocus === 'strength_first'
+              ? 34
+              : dayFocus === 'economy_first'
+              ? 16
+              : dayFocus === 'anti_idle'
+              ? 20
+              : postStats.economy >= targetEco
+              ? 32
+              : 24;
+          sumGoal += st.targetLv <= targetStr ? base : 12;
+        } else if (st.key === 'economy') {
+          if (st.targetLv <= targetEco) {
+            sumGoal +=
+              dayFocus === 'economy_first'
+                ? 48
+                : dayFocus === 'strength_first'
+                ? 18
+                : dayFocus === 'anti_idle'
+                ? 20
+                : 28;
+          } else {
+            sumGoal += -18;
+          }
+        } else {
+          if (st.isOvernight) {
+            sumGoal += st.targetLv <= targetEdu ? 28 : allowNightEdu ? 22 : -40;
+          } else {
+            sumGoal += st.targetLv <= targetEdu ? 12 : dayFocus === 'anti_idle' && allowNightEdu ? 6 : -42;
+          }
+        }
+      }
+
+      const idleWeight = dayFocus === 'anti_idle' ? 15 : dayFocus === 'economy_first' ? 5.5 : 9;
+      const goalWeight = dayFocus === 'anti_idle' ? 1.5 : 2.5;
+      const overshootMin = Math.max(0, (last.endMs - targetWakeMs) / 60000);
+      const score = -sleepIdleMin * idleWeight + sumGoal * goalWeight + steps.length * 4 - overshootMin * 0.12;
+      candidates.push({
+        steps,
+        sleepIdleMin,
+        efficiencyPct,
+        totalGold: steps.reduce((a, b) => a + b.costGold, 0),
+        overnightStep: last,
+        firstStep: steps[0],
+        score
+      });
+    };
+
+    const dfs = (tMs, stats, steps) => {
+      if (steps.length >= 7) return;
+      for (const k of keys) {
+        const targetLv = stats[k] + 1;
+        const d = calcTrainingDurationSec({ ...durEnv, targetLevel: targetLv, education: stats.education });
+        const endMs = tMs + d.finalSec * 1000;
+        const isOvernight = singleNightMode || endMs >= targetSleepStartMs;
+        const step = {
+          key: k,
+          label: labels[k],
+          targetLv,
+          costGold: targetLv,
+          startMs: tMs,
+          endMs,
+          durationSec: d.finalSec,
+          isOvernight
+        };
+        const nextSteps = steps.concat(step);
+        if (isOvernight) {
+          evalChain(nextSteps);
+        } else {
+          dfs(endMs, { ...stats, [k]: targetLv }, nextSteps);
+        }
+      }
+    };
+
+    dfs(planStartMs, postStats, []);
+    candidates.sort((a, b) => b.score - a.score);
+    const bestPlan = candidates[0] || null;
+
+    // Best chain per distinct first step (so user sees what happens if they pick another stat first)
+    const bestByFirst = {};
+    for (const k of keys) {
+      bestByFirst[k] = candidates.find((c) => c.firstStep.key === k) || null;
+    }
+
+    // Identify the worst immediate-click trap (highest sleepIdleMin among first-step alternatives)
+    let worstTrap = null;
+    for (const k of keys) {
+      const c = bestByFirst[k];
+      if (!c || (bestPlan && c.firstStep.key === bestPlan.firstStep.key)) continue;
+      if (!worstTrap || c.sleepIdleMin > worstTrap.sleepIdleMin) worstTrap = c;
+    }
+    const savedMinVsWorst =
+      bestPlan && worstTrap ? Math.max(0, worstTrap.sleepIdleMin - bestPlan.sleepIdleMin) : 0;
+
+    // Find milestone Education level that covers the full sleep duration (within 10 min)
+    let fullSleepEduLv = null;
+    let fullSleepEduSec = 0;
+    for (let lv = postStats.education + 1; lv <= postStats.education + 30; lv++) {
+      const d = calcTrainingDurationSec({ ...durEnv, targetLevel: lv, education: lv - 1 });
+      if (d.finalSec >= (sleepDurMin - 10) * 60) {
+        fullSleepEduLv = lv;
+        fullSleepEduSec = d.finalSec;
+        break;
+      }
+    }
+
+    return {
+      sleepDurMin,
+      planStartMs,
+      sleepStartMs: targetSleepStartMs,
+      wakeMs: targetWakeMs,
+      activeEndsDuringSleep,
+      tonightIdleMin,
+      singleNightMode,
+      postStats,
+      statDurations,
+      discountSummary,
+      bestPlan,
+      bestByFirst,
+      worstTrap,
+      savedMinVsWorst,
+      fullSleepEduLv,
+      fullSleepEduSec
+    };
+  }
+
   return {
     TIERS,
     TIER_MFG_MULT,
@@ -1449,7 +1902,12 @@
     parseBankBuyback,
     parseConvoyBonuses,
     parseLocalMarketAndFx,
-    calcWorkforceAnalysis
+    calcWorkforceAnalysis,
+    extractLocalCurrencyFromMe,
+    calcCashflowPricingAdvisor,
+    parseClockMinutes,
+    calcTrainingDurationSec,
+    calcTrainingSleepPlan
   };
 });
 
@@ -1465,7 +1923,7 @@
   pageWin.__PARLAMENTUM_HELPER_LOADED__ = true;
 
   const Core = (typeof globalThis !== 'undefined' && globalThis.ParlamentumHelperCore) || window.ParlamentumHelperCore;
-  const VERSION = '1.6.2';
+  const VERSION = '1.7.0';
   const STORAGE_KEY = 'parlamentum_helper_prefs_v1';
   const HEADERS_KEY = 'parlamentum_helper_auth_hdrs_v2';
   const TR_CACHE_KEY = 'parlamentum_helper_tr_cache_v1';
@@ -1775,7 +2233,15 @@
     activeCompanyPageId: '',
     wageFxMode: prefs.wageFxMode || 'fx_sell', // 'fx_sell' (jual Emas -> EUC) | 'mint' (Bank 10 EUC/g) | 'fx_buy' (beli Emas)
     selectedWorkforceCompanyId: prefs.selectedWorkforceCompanyId || '',
+    nextTrainTargetStat: prefs.nextTrainTargetStat || 'auto', // 'auto' | 'economy' | 'education' | 'strength'
+    sleepTime: prefs.sleepTime || '22:00',
+    wakeTime: prefs.wakeTime || '05:10',
+    targetEco: Core.toNum(prefs.targetEco, 190),
+    targetEdu: Core.toNum(prefs.targetEdu, 190),
+    allowNightEdu: prefs.allowNightEdu !== undefined ? Boolean(prefs.allowNightEdu) : true,
+    trainDayFocus: prefs.trainDayFocus || 'auto', // 'auto' | 'strength_first' | 'economy_first' | 'anti_idle'
     domScrapedDrinks: Core.toNum(prefs.lastKnownDrinks, null),
+    domScrapedLocalBalance: Core.toNum(prefs.lastKnownLocalBalance, null),
     endpointStatus: {},
 
     selectedRawCompanyId: prefs.selectedRawCompanyId || '',
@@ -3632,6 +4098,37 @@
     return null;
   }
 
+  function scrapeLocalCurrencyFromDom(currencyCode) {
+    try {
+      const code = String(currencyCode || 'EUC').toUpperCase();
+      const rxAfter = new RegExp(`([\\d.,]+)\\s*${code}\\b`, 'i');
+      const rxBefore = new RegExp(`\\b${code}\\s*[\\r\\n]+\\s*([\\d.,]+)`, 'i');
+      const sources = [];
+      const header = document.querySelector('header');
+      if (header && header.innerText) sources.push(header.innerText);
+      const nav = document.querySelector('nav');
+      if (nav && nav.innerText) sources.push(nav.innerText);
+      if (document.body && document.body.innerText) {
+        // Top-right wallet always sits within the first ~600 chars (avoids /company worker wage rows)
+        sources.push(document.body.innerText.slice(0, 600));
+      }
+      for (const txt of sources) {
+        const m = txt.match(rxAfter) || txt.match(rxBefore);
+        if (m && m[1]) {
+          // Header shows e.g. "3,212 EUC" or "3.212 EUC" (thousands separator)
+          const clean = m[1].replace(/[.,](?=\d{3}(?:\D|$))/g, '').replace(',', '.');
+          const n = Number(clean);
+          if (Number.isFinite(n) && n >= 0) {
+            state.domScrapedLocalBalance = n;
+            savePrefs({ lastKnownLocalBalance: n });
+            return n;
+          }
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
   function scrapeActiveRegionSlugFromDom() {
     try {
       const links = document.querySelectorAll('a[href*="/map?region="], a[href*="/region/"]');
@@ -3733,6 +4230,7 @@
       await Promise.allSettled(stage3);
 
       scrapeEnergyDrinksFromDom();
+      scrapeLocalCurrencyFromDom(currencyCode || 'EUC');
       annotateCompanyWorkforceOnPage();
       state.lastSyncAt = Date.now();
     } catch (err) {
@@ -3786,14 +4284,14 @@
     if (!me) return null;
     const now = Date.now();
     const candidates = [
-      { label: 'Kekuatan', targetLv: Core.toNum(me.strength, 0) + 1, at: me.strengthTrainingEndsAt },
-      { label: 'Pendidikan', targetLv: Core.toNum(me.education, 0) + 1, at: me.educationTrainingEndsAt },
-      { label: 'Ekonomi', targetLv: Core.toNum(me.economySkill, 0) + 1, at: me.economyTrainingEndsAt }
+      { key: 'strength', label: 'Kekuatan', targetLv: Core.toNum(me.strength, 0) + 1, at: me.strengthTrainingEndsAt },
+      { key: 'education', label: 'Pendidikan', targetLv: Core.toNum(me.education, 0) + 1, at: me.educationTrainingEndsAt },
+      { key: 'economy', label: 'Ekonomi', targetLv: Core.toNum(me.economySkill, 0) + 1, at: me.economyTrainingEndsAt }
     ];
     for (const c of candidates) {
       if (c.at) {
         const ts = Date.parse(c.at);
-        if (Number.isFinite(ts) && ts > now) return { label: c.label, targetLv: c.targetLv, endsAtMs: ts };
+        if (Number.isFinite(ts) && ts > now) return { key: c.key, label: c.label, targetLv: c.targetLv, endsAtMs: ts };
       }
     }
     return null;
@@ -4081,6 +4579,115 @@
     });
 
     const timers = Core.calcGameTimers(Date.now(), me.lastEnergyDrinkAt);
+    const activeTraining = getActiveTraining(me);
+
+    // Smart sleep-aware training schedule planner (exact official duration formula)
+    const userIdeology = Core.extractIdeology(userStateDetail);
+    const trainingPlan = Core.calcTrainingSleepPlan({
+      nowMs: Date.now(),
+      activeTraining,
+      strength,
+      economy: economySkill,
+      education,
+      durEnv: {
+        regionEducationIndex: Core.toNum(userRegion?.infrastructure?.indexes?.education, 0),
+        regionElectricityIndex: Core.toNum(userRegion?.infrastructure?.indexes?.electricity, 0),
+        cityRank: Core.toNum(userRegion?.city?.rank, 0),
+        isLiberalism: userIdeology.includes('LIBERAL'),
+        convoyAcademyDiscount: Math.max(0, Math.min(0.1, Core.toNum(convoy.fieldAcademyPct, 0) / 100)),
+        isPremium
+      },
+      sleepTime: state.sleepTime,
+      wakeTime: state.wakeTime,
+      targetEco: state.targetEco,
+      targetEdu: state.targetEdu,
+      targetStr: 300,
+      allowNightEdu: state.allowNightEdu,
+      dayFocus: state.trainDayFocus
+    });
+
+    // Next training gold cost options (in Parlamentum, training to level N costs N Gold)
+    const trainOptions = {
+      strength: {
+        key: 'strength',
+        label: 'Kekuatan',
+        nextLv: strength + (activeTraining?.key === 'strength' ? 2 : 1),
+        costGold: strength + (activeTraining?.key === 'strength' ? 2 : 1),
+        durationSec: trainingPlan.statDurations.strength.durationSec
+      },
+      economy: {
+        key: 'economy',
+        label: 'Ekonomi',
+        nextLv: economySkill + (activeTraining?.key === 'economy' ? 2 : 1),
+        costGold: economySkill + (activeTraining?.key === 'economy' ? 2 : 1),
+        durationSec: trainingPlan.statDurations.economy.durationSec
+      },
+      education: {
+        key: 'education',
+        label: 'Pendidikan',
+        nextLv: education + (activeTraining?.key === 'education' ? 2 : 1),
+        costGold: education + (activeTraining?.key === 'education' ? 2 : 1),
+        durationSec: trainingPlan.statDurations.education.durationSec
+      }
+    };
+    const plannedFirstKey = trainingPlan.bestPlan?.firstStep?.key || activeTraining?.key || 'economy';
+    const chosenTrainKey =
+      state.nextTrainTargetStat !== 'auto' && trainOptions[state.nextTrainTargetStat]
+        ? state.nextTrainTargetStat
+        : plannedFirstKey;
+    const nextTrainChoice = trainOptions[chosenTrainKey] || trainOptions.economy;
+
+    // Local currency balance (e.g. EUC)
+    const curCode = userRegion?.state?.currencyCode || rawRegion?.state?.currencyCode || 'EUC';
+    const apiLocalBal = Core.extractLocalCurrencyFromMe(me, curCode);
+    const localBalance = apiLocalBal !== null ? apiLocalBal : Core.toNum(state.domScrapedLocalBalance, 0);
+
+    // Active global market listings evaluation for cashflow advisor
+    const myActiveListings = state.globalMarketMine.filter(
+      (o) => !o.cancelledAt && !o.expiredAt && !o.expired && Core.toNum(o.remaining ?? o.quantity, 0) > 0
+    );
+    let activeListingsGoldAtBest = 0;
+    let activeListingsTotalGold = 0;
+    let hasUndercutListing = false;
+    for (const o of myActiveListings) {
+      const qty = Core.toNum(o.remaining ?? o.quantity, 0);
+      const price = Core.centiToGold(o.pricePerUnit, 0);
+      const key = o.slotKey || `${String(o.itemType || '').toUpperCase()}:${String(o.tier || 'T1').toUpperCase()}`;
+      const best = state.globalBook[key]?.bestAsk || 0;
+      const netVal = Core.calcGlobalSellProceeds(qty, price, effectiveExportTaxRate).netGold;
+      activeListingsTotalGold += netVal;
+      if (best > 0 && price <= best + 0.0001) activeListingsGoldAtBest += netVal;
+      else if (best > 0 && price > best + 0.0001) hasUndercutListing = true;
+    }
+
+    const secToTrainingEnd = activeTraining ? Math.max(0, Math.floor((activeTraining.endsAtMs - Date.now()) / 1000)) : 0;
+    const advisor = Core.calcCashflowPricingAdvisor({
+      goldNow: liveGold,
+      localBalance,
+      fxBuyGoldRate: state.localAndFx.bestLocalPerGold || state.localAndFx.bestSellGoldToLocal || 10,
+      energyDrinks,
+      threshold,
+      remainToThreshold,
+      edCostGold: state.edCostGold,
+      secToTrainingEnd,
+      isTrainingActive: Boolean(activeTraining),
+      nextTrainCostGold: nextTrainChoice.costGold,
+      secondTrainCostGold: nextTrainChoice.costGold + 1,
+      rawRec: econ.raw.rec,
+      mfgRec: econ.integrated.rec,
+      rawBestAsk: rawPriceGold,
+      mfgBestAsk: mfgPriceGold,
+      rawHppPerUnit: econ.raw.hppPerUnit,
+      mfgHppPerUnit: econ.integrated.hppPerUnit,
+      rawBuyback: rawBuyback.pricePerUnitGold,
+      exportTaxRate: effectiveExportTaxRate,
+      activeListingsGoldAtBest,
+      activeListingsTotalGold,
+      hasUndercutListing,
+      mfgUnits24h: mfgBook.units24h,
+      rawUnits24h: rawBook.units24h
+    });
+
     const hasOverride = Object.entries(ov).some(([k, v]) =>
       k === 'isPremium' || k === 'combatNationalism' ? v !== 'auto' : v !== ''
     );
@@ -4098,6 +4705,7 @@
       workEnergyToday,
       energyDrinks,
       liveGold,
+      localBalance,
       isPremium,
       threshold,
       scale,
@@ -4105,6 +4713,11 @@
       remainToThreshold,
       convoy,
       timers,
+      activeTraining,
+      trainingPlan,
+      trainOptions,
+      nextTrainChoice,
+      advisor,
       rawList,
       mfgList,
       rawCompany,
@@ -4369,13 +4982,14 @@
     .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .field { display: flex; flex-direction: column; gap: 4px; flex: 1 1 110px; min-width: 0; }
     .field label { font-size: 11px; font-weight: 700; color: #cbd5e1; }
-    input[type="number"], input[type="text"], select, textarea {
+    input[type="number"], input[type="text"], input[type="time"], select, textarea {
       width: 100%; padding: 6px 9px; border-radius: 8px;
       border: 1px solid rgba(148, 163, 184, 0.26);
       background: rgba(9, 14, 24, 0.92); color: #f8fafc;
+      color-scheme: dark;
       font: 600 12.5px/1.3 Inter, system-ui, sans-serif; outline: none;
     }
-    input[type="number"], input[type="text"], select { height: 32px; }
+    input[type="number"], input[type="text"], input[type="time"], select { height: 32px; }
     textarea { min-height: 68px; resize: vertical; font-weight: 500; }
     input:focus, select:focus, textarea:focus { border-color: #f59e0b; box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.2); }
 
@@ -4567,8 +5181,23 @@
 
     const st = s.storage;
     const rawFillPct = Math.min(100, (st.rawProducedStock / Math.max(1, st.rawOutputCap)) * 100);
+    const prodAdv = s.advisor;
+    const prodTrClock = s.activeTraining ? formatWibClock(s.activeTraining.endsAtMs) : 'SEKARANG';
+    const nextStep = s.trainingPlan?.bestPlan?.firstStep;
+    const prodCashBanner =
+      prodAdv && prodAdv.goldShortfall > 0
+        ? `<div class="callout ${prodAdv.mode === 'URGENT' ? 'bad' : ''}" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;">
+            <span style="font-size:11.5px;line-height:1.35;">${
+              prodAdv.mode === 'URGENT'
+                ? `🚨 <strong>${nextStep ? `${esc(nextStep.label)} Lv ${nextStep.targetLv}` : 'Latihan'} butuh +${fmtInt(prodAdv.goldShortfallCeil)} Emas</strong> (${esc(prodTrClock)}) — tahan beli Minuman!`
+                : `⚡ <strong>${esc(prodTrClock)} → ${nextStep ? `${esc(nextStep.label)} Lv ${nextStep.targetLv}` : 'Latihan'}</strong> (kurang ${fmtInt(prodAdv.goldShortfallCeil)} Emas · batas beli minuman 0)`
+            }</span>
+            <button type="button" class="chip" data-jump-tab="profit" style="flex:0 0 auto;">Saran &amp; Jadwal</button>
+          </div>`
+        : '';
 
     return `
+      ${prodCashBanner}
       <div class="card">
         <div class="card-hd">
           <span class="card-title">Energi Kerja Hari Ini</span>
@@ -4697,6 +5326,151 @@
     `;
   }
 
+  function fmtHmDuration(sec) {
+    const totalMin = Math.max(0, Math.round(Core.toNum(sec, 0) / 60));
+    const h = Math.floor(totalMin / 60);
+    const m = totalMin % 60;
+    if (h > 0 && m > 0) return `${h}j ${m}m`;
+    if (h > 0) return `${h} jam`;
+    return `${m} mnt`;
+  }
+
+  function fmtWibHm(ms) {
+    if (!Number.isFinite(ms)) return '—';
+    const d = new Date(ms + 7 * 3600 * 1000);
+    const hh = String(d.getUTCHours()).padStart(2, '0');
+    const mm = String(d.getUTCMinutes()).padStart(2, '0');
+    return `${hh}.${mm}`;
+  }
+
+  function renderTrainingSleepCard(s) {
+    const tp = s.trainingPlan;
+    if (!tp || !tp.bestPlan) return '';
+    const bp = tp.bestPlan;
+    const disc = tp.discountSummary || { totalDisc: 0, regionDisc: 0, convoyDisc: 0, premDisc: 0, libDisc: 0 };
+    const idleMin = bp.sleepIdleMin;
+    const effCls = idleMin <= 60 ? 'ok' : idleMin <= 135 ? 'warn' : 'bad';
+    const first = bp.firstStep;
+    const night = bp.overnightStep;
+
+    const timelineRows = bp.steps
+      .map((st, idx) => {
+        const tag = st.isOvernight
+          ? '<span class="badge info" style="padding:1px 6px;font-size:10px;">🌙 Tidur</span>'
+          : idx === 0
+          ? '<span class="badge ok" style="padding:1px 6px;font-size:10px;">Klik #1</span>'
+          : '<span class="tiny">Siang</span>';
+        return `
+          <tr>
+            <td class="num" style="white-space:nowrap;"><strong>${fmtWibHm(st.startMs)} → ${fmtWibHm(st.endMs)}</strong></td>
+            <td><strong>${esc(st.label)} Lv ${st.targetLv}</strong><div class="tiny">${fmtHmDuration(st.durationSec)} · ${fmtInt(st.costGold)} Emas</div></td>
+            <td class="r">${tag}</td>
+          </tr>`;
+      })
+      .join('');
+
+    const trapHtml =
+      tp.worstTrap && tp.savedMinVsWorst >= 30
+        ? `<div class="callout" style="margin-top:8px;">
+            <strong>⚠️ Hindari salah klik:</strong> Jangan pilih <strong>${esc(tp.worstTrap.firstStep.label)} Lv ${tp.worstTrap.firstStep.targetLv}</strong> jam ${fmtWibHm(tp.worstTrap.firstStep.startMs)} WIB (selesai ${fmtWibHm(tp.worstTrap.overnightStep.endMs)} WIB saat tidur → <strong>idle ${fmtHmDuration(tp.worstTrap.sleepIdleMin * 60)}</strong>!).
+            Dengan jadwal di atas kamu hemat <strong>${fmtHmDuration(tp.savedMinVsWorst * 60)}</strong>!
+          </div>`
+        : '';
+
+    const activeSleepBanner = tp.activeEndsDuringSleep
+      ? `<div class="callout info" style="margin-bottom:8px;">
+          <strong>🌙 Latihan sekarang sudah mengisi slot tidur malam ini</strong> (selesai ${formatWibClock(s.activeTraining.endsAtMs)}${tp.tonightIdleMin > 0 ? `, sisa idle ~${fmtHmDuration(tp.tonightIdleMin * 60)} sampai bangun` : ', 0 mnt idle!'}). Di bawah ini rencana mulai bangun <strong>${fmtWibHm(tp.planStartMs)} WIB</strong>:
+        </div>`
+      : '';
+
+    const eduTipHtml = tp.fullSleepEduLv
+      ? `<div class="tiny" style="margin-top:6px;">💡 <strong>Tips Slot Tidur:</strong> Pakai <strong>Kekuatan/Ekonomi</strong> di siang hari agar pas sebelum <strong>${esc(state.sleepTime)} WIB</strong> kamu klik <strong>Pendidikan</strong> (atau Ekonomi tinggi). Mulai <strong>Pendidikan Lv ${tp.fullSleepEduLv}</strong>, durasinya sudah <strong>${fmtHmDuration(tp.fullSleepEduSec)}</strong> — menutup hampir 100% tidur ${esc(state.sleepTime)}–${esc(state.wakeTime)} WIB!</div>`
+      : '';
+
+    const durListHtml = ['strength', 'economy', 'education']
+      .map((k) => {
+        const d = tp.statDurations[k];
+        return `<span><strong>${esc(d.label)} Lv ${d.nextLv}:</strong> ${fmtHmDuration(d.durationSec)} (${fmtInt(d.costGold)} Emas)</span>`;
+      })
+      .join(' · ');
+
+    return `
+      <div class="card">
+        <div class="card-hd">
+          <span class="card-title">🗓️ Rencana Latihan &amp; Jadwal Tidur (WIB)</span>
+          <span class="badge ${effCls} num">Efisiensi ${fmtDec(bp.efficiencyPct, 0)}%</span>
+        </div>
+        ${activeSleepBanner}
+        <div class="kpi-grid" style="margin-bottom:8px;">
+          <div class="kpi">
+            <div class="kpi-label">Klik Berikutnya</div>
+            <div class="kpi-val" style="font-size:13px;">${esc(first.label)} ${first.targetLv}</div>
+            <div class="kpi-sub num">${fmtWibHm(first.startMs)} WIB · ${fmtHmDuration(first.durationSec)}</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">Slot Tidur (${esc(state.sleepTime)})</div>
+            <div class="kpi-val sky" style="font-size:13px;">${esc(night.label)} ${night.targetLv}</div>
+            <div class="kpi-sub num">${fmtWibHm(night.startMs)} → ${fmtWibHm(night.endMs)}</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">Idle Tidur</div>
+            <div class="kpi-val num ${effCls === 'ok' ? 'pos' : effCls === 'warn' ? 'warn-txt' : 'neg'}">${idleMin === 0 ? '0 mnt!' : fmtHmDuration(idleMin * 60)}</div>
+            <div class="kpi-sub">Total ${fmtInt(bp.totalGold)} Emas</div>
+          </div>
+        </div>
+        <table>
+          <thead>
+            <tr><th>Jam WIB</th><th>Urutan Latihan Terbaik</th><th class="r">Sesi</th></tr>
+          </thead>
+          <tbody>${timelineRows}</tbody>
+        </table>
+        ${trapHtml}
+        ${eduTipHtml}
+        <details class="fold" style="margin-top:8px;">
+          <summary>Atur Jam Tidur (${esc(state.sleepTime)}–${esc(state.wakeTime)}) &amp; Target Stat</summary>
+          <div class="row" style="margin-bottom:7px;">
+            <div class="field">
+              <label for="inp-sleep-time">Jam Tidur (WIB)</label>
+              <input id="inp-sleep-time" type="time" value="${esc(state.sleepTime)}">
+            </div>
+            <div class="field">
+              <label for="inp-wake-time">Jam Bangun (WIB)</label>
+              <input id="inp-wake-time" type="time" value="${esc(state.wakeTime)}">
+            </div>
+          </div>
+          <div class="row" style="margin-bottom:7px;">
+            <div class="field">
+              <label for="inp-target-eco">Target Ekonomi</label>
+              <input id="inp-target-eco" type="number" min="1" max="999" value="${esc(state.targetEco)}">
+            </div>
+            <div class="field">
+              <label for="inp-target-edu">Target Pendidikan</label>
+              <input id="inp-target-edu" type="number" min="1" max="999" value="${esc(state.targetEdu)}">
+            </div>
+          </div>
+          <div class="row" style="margin-bottom:7px;">
+            <div class="field">
+              <label for="sel-day-focus">Prioritas Latihan Siang</label>
+              <select id="sel-day-focus">
+                <option value="auto" ${state.trainDayFocus === 'auto' ? 'selected' : ''}>Seimbang (Ekonomi ke target + Kekuatan Merc)</option>
+                <option value="strength_first" ${state.trainDayFocus === 'strength_first' ? 'selected' : ''}>Kebut Kekuatan (Merc Utama)</option>
+                <option value="economy_first" ${state.trainDayFocus === 'economy_first' ? 'selected' : ''}>Kebut Ekonomi Dulu</option>
+                <option value="anti_idle" ${state.trainDayFocus === 'anti_idle' ? 'selected' : ''}>Anti-Idle Maksimal (Penuh 24 Jam)</option>
+              </select>
+            </div>
+          </div>
+          <label class="toggle-line" style="cursor:pointer;margin-bottom:7px;">
+            <span>Boleh naikkan <strong>Pendidikan</strong> khusus slot tidur (makin cepat + hasil pabrik naik)</span>
+            <input id="chk-night-edu" type="checkbox" ${state.allowNightEdu ? 'checked' : ''}>
+          </label>
+          <div class="tiny" style="line-height:1.55;">
+            Durasi sekarang (diskon total <strong>−${fmtDec(disc.totalDisc * 100, 1)}%</strong>): ${durListHtml}.
+          </div>
+        </details>
+      </div>
+    `;
+  }
+
   // ---- TAB 2: UNTUNG & HARGA JUAL ----
   function renderProfitTab(s) {
     const rawItemName = Core.itemDisplayName(s.rawItemType, 'T1');
@@ -4717,8 +5491,106 @@
     );
 
     const uRaw = s.rawUpgrade;
+    const adv = s.advisor;
+    const nextTr = s.nextTrainChoice;
+    const trEndClock = s.activeTraining ? formatWibClock(s.activeTraining.endsAtMs) : 'SEKARANG (belum latihan!)';
+
+    let advCls = 'ok';
+    let advTitle = '💎 Kas Sehat — Bebas Kejar Margin Maksimal';
+    let advBody = '';
+    if (adv.mode === 'URGENT') {
+      advCls = 'bad';
+      advTitle = adv.isTrainingActive
+        ? `🚨 DARURAT: Latihan selesai ${trEndClock}, Emas kurang ${fmtInt(adv.goldShortfallCeil)} Emas!`
+        : `🚨 DARURAT: Kamu sedang TIDAK latihan! Emas kurang ${fmtInt(adv.goldShortfallCeil)} Emas!`;
+      advBody = `<strong>Prioritas: cairkan Emas SEKARANG agar latihan tidak putus!</strong><br>
+        • Jual cepat <strong>${fmtInt(adv.mfgUnitsNeeded)} ${esc(mfgItemName)}</strong> di <strong>${fmtEmas(adv.advisedMfgPrice)}</strong> (margin ${fmtDec(adv.advisedMfgMarginPct, 1)}%) atau <strong>${fmtInt(adv.rawUnitsNeeded)} ${esc(rawItemName)}</strong> @ <strong>${fmtEmas(adv.advisedRawPrice)}</strong>.<br>
+        ${
+          adv.canCoverWithEuc
+            ? `• <strong>Opsi tercepat (instan):</strong> tukar <strong>${fmtInt(adv.eucNeededForShortfall)} ${esc(tx.currencyCode)}</strong> di Valas (saldomu ${fmtInt(adv.localBalance)} ${esc(tx.currencyCode)} ≈ ${fmtEmas(adv.localGoldEq, 0)}).<br>`
+            : ''
+        }
+        • Jangan beli Minuman Energi dulu (stokmu ${fmtInt(adv.energyDrinks)} kaleng).`;
+    } else if (adv.mode === 'PREPARE') {
+      advCls = 'warn';
+      advTitle = `⚡ Siapkan ${fmtInt(adv.goldShortfallCeil)} Emas sebelum ${trEndClock} (Anti-Latihan Putus)`;
+      const listingNote =
+        adv.activeListingsGoldAtBest >= adv.goldShortfall
+          ? `✅ Jualan aktifmu di harga termurah sudah cukup (${fmtEmas(adv.activeListingsGoldAtBest, 0)}) — tinggal tunggu laku <strong>${fmtInt(adv.mfgUnitsNeeded)} ${esc(mfgItemName)}</strong>${adv.estMfgSellMinutes > 0 ? ` (~${adv.estMfgSellMinutes} mnt di laju pasar)` : ''}. Pantau jangan sampai kalah harga!`
+          : adv.hasUndercutListing
+          ? `⚠️ Ada jualanmu yang kalah harga pasar! Turunkan ke <strong>${fmtEmas(adv.advisedMfgPrice)}</strong> (${esc(mfgItemName)}) / <strong>${fmtEmas(adv.advisedRawPrice)}</strong> (${esc(rawItemName)}) agar cepat laku sebelum ${trEndClock}.`
+          : `Pasang jualan di harga termurah pasar: <strong>${fmtEmas(adv.advisedMfgPrice)}</strong> (min. <strong>${fmtInt(adv.mfgUnitsNeeded)} ${esc(mfgItemName)}</strong>) atau <strong>${fmtEmas(adv.advisedRawPrice)}</strong> (${fmtInt(adv.rawUnitsNeeded)} ${esc(rawItemName)}).`;
+      advBody = `${listingNote}<br>
+        • <strong>Batas belanja Minuman Energi sekarang:</strong> <strong>0 Emas</strong> (stok ${fmtInt(adv.energyDrinks)} kaleng = ${fmtDec(adv.drinksRunwayDays, 1)} hari kerja, tahan beli sampai Emas latihan aman!).
+        ${adv.canCoverWithEuc ? `<br>• <strong>Ban serep aman:</strong> kamu punya <strong>${fmtInt(adv.localBalance)} ${esc(tx.currencyCode)}</strong> (≈ ${fmtEmas(adv.localGoldEq, 0)} di Valas) kalau mepet jam ${trEndClock}.` : ''}`;
+    } else if (adv.mode === 'RESTOCK_ED') {
+      advCls = 'info';
+      advTitle = `🛡️ Dana Latihan Aman — Fokus Isi Stok Minuman Energi`;
+      advBody = `Emas latihan berikutnya (${fmtInt(adv.nextTrainCostGold)} Emas) sudah aman di dompet, tapi stok Minuman Energi tinggal <strong>${fmtInt(adv.energyDrinks)} kaleng</strong>.<br>
+        • Jual di harga termurah pasar (<strong>${fmtEmas(adv.advisedMfgPrice)}</strong> / <strong>${fmtEmas(adv.advisedRawPrice)}</strong>) supaya cepat cair.<br>
+        • <strong>Batas aman belanja Minuman Energi sekarang:</strong> maksimal <strong>${fmtInt(adv.safeEdSpendGoldFloor)} Emas</strong> (${fmtInt(adv.safeEdBuyCount)} kaleng) agar dana latihan <strong>${fmtInt(adv.nextTrainCostGold)} Emas</strong> tetap terkunci aman.`;
+    } else {
+      advCls = 'ok';
+      advTitle = `💎 Arus Kas Sangat Sehat — Santai Kejar Margin Maksimal`;
+      advBody = `Emas (${fmtInt(adv.goldNow)} Emas) cukup untuk latihan berikutnya (${fmtInt(adv.nextTrainCostGold)} Emas) dan stok Minuman Energi melimpah (<strong>${fmtInt(adv.energyDrinks)} kaleng</strong> = ${fmtDec(adv.drinksRunwayDays, 1)} hari).<br>
+        • Tidak perlu banting harga! Boleh antre di <strong>${fmtEmas(adv.advisedMfgPrice)}</strong> (${esc(mfgItemName)}) / <strong>${fmtEmas(adv.advisedRawPrice)}</strong> (${esc(rawItemName)}) untuk margin penuh.<br>
+        • <strong>Batas aman belanja Minuman Energi:</strong> maks <strong>${fmtInt(adv.safeEdSpendGoldFloor)} Emas</strong> (${fmtInt(adv.safeEdBuyCount)} kaleng) tanpa mengganggu jadwal latihan.`;
+    }
 
     return `
+      <div class="card">
+        <div class="card-hd">
+          <span class="card-title">🧭 Penasihat Harga &amp; Anti-Latihan Putus</span>
+          <span class="badge ${advCls}">${esc(adv.pricingStyle)}</span>
+        </div>
+        <div class="row" style="margin-bottom:8px;">
+          <div class="field">
+            <label for="sel-next-train">Target Latihan Berikutnya (Wajib Lanjut)</label>
+            <select id="sel-next-train">
+              <option value="auto" ${state.nextTrainTargetStat === 'auto' ? 'selected' : ''}>Otomatis · Jadwal Tidur (${esc(nextTr.label)} Lv ${nextTr.nextLv} · ${fmtInt(nextTr.costGold)} Emas)</option>
+              <option value="economy" ${state.nextTrainTargetStat === 'economy' ? 'selected' : ''}>Ekonomi Lv ${s.trainOptions.economy.nextLv} (${fmtInt(s.trainOptions.economy.costGold)} Emas)</option>
+              <option value="education" ${state.nextTrainTargetStat === 'education' ? 'selected' : ''}>Pendidikan Lv ${s.trainOptions.education.nextLv} (${fmtInt(s.trainOptions.education.costGold)} Emas)</option>
+              <option value="strength" ${state.nextTrainTargetStat === 'strength' ? 'selected' : ''}>Kekuatan Lv ${s.trainOptions.strength.nextLv} (${fmtInt(s.trainOptions.strength.costGold)} Emas)</option>
+            </select>
+          </div>
+        </div>
+        <div class="kpi-grid" style="margin-bottom:8px;">
+          <div class="kpi">
+            <div class="kpi-label">Emas / Butuh</div>
+            <div class="kpi-val num ${adv.goldShortfall > 0 ? 'warn-txt' : 'pos'}">${fmtInt(adv.goldNow)} / ${fmtInt(adv.nextTrainCostGold)}</div>
+            <div class="kpi-sub">${adv.goldShortfall > 0 ? `Kurang ${fmtInt(adv.goldShortfallCeil)} Emas` : `Lebih +${fmtInt(adv.safeEdSpendGoldFloor)} Emas`}</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">Cadangan ${esc(tx.currencyCode)}</div>
+            <div class="kpi-val num sky">${fmtInt(adv.localBalance)}</div>
+            <div class="kpi-sub">${adv.localGoldEq > 0 ? `≈ ${fmtInt(adv.localGoldEq)} Emas di Valas` : 'Cadangan lokal'}</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">Stok Minuman</div>
+            <div class="kpi-val num ${adv.drinksRunwayDays >= 0.8 ? 'pos' : 'warn-txt'}">${fmtInt(adv.energyDrinks)}</div>
+            <div class="kpi-sub">Cukup ~${fmtDec(adv.drinksRunwayDays, 1)} hari</div>
+          </div>
+        </div>
+        <div class="kpi-grid cols-2" style="margin-bottom:8px;">
+          <div class="kpi">
+            <div class="kpi-label">Saran Jual ${esc(mfgItemName)} Sekarang</div>
+            <div class="kpi-val num gold">${fmtEmas(adv.advisedMfgPrice)}</div>
+            <div class="kpi-sub">Margin ${fmtDec(adv.advisedMfgMarginPct, 1)}%${adv.mfgUnitsNeeded > 0 ? ` · Jual ${fmtInt(adv.mfgUnitsNeeded)} unit` : ''}</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">Saran Jual ${esc(rawItemName)} Sekarang</div>
+            <div class="kpi-val num gold">${fmtEmas(adv.advisedRawPrice)}</div>
+            <div class="kpi-sub">Margin ${fmtDec(adv.advisedRawMarginPct, 1)}%${adv.rawUnitsNeeded > 0 ? ` · Jual ${fmtInt(adv.rawUnitsNeeded)} unit` : ''}</div>
+          </div>
+        </div>
+        <div class="callout ${advCls === 'warn' ? '' : advCls}">
+          <strong>${advTitle}</strong><br>
+          ${advBody}
+        </div>
+      </div>
+
+      ${renderTrainingSleepCard(s)}
+
       <div class="callout ok">${headline}</div>
 
       <div class="card">
@@ -5536,6 +6408,26 @@
         savePrefs({ wageFxMode: el.value });
         annotateCompanyWorkforceOnPage();
         renderUI();
+      } else if (el.id === 'sel-next-train') {
+        state.nextTrainTargetStat = el.value;
+        savePrefs({ nextTrainTargetStat: el.value });
+        renderUI();
+      } else if (el.id === 'inp-sleep-time') {
+        state.sleepTime = el.value || '22:00';
+        savePrefs({ sleepTime: state.sleepTime });
+        renderUI();
+      } else if (el.id === 'inp-wake-time') {
+        state.wakeTime = el.value || '05:10';
+        savePrefs({ wakeTime: state.wakeTime });
+        renderUI();
+      } else if (el.id === 'sel-day-focus') {
+        state.trainDayFocus = el.value;
+        savePrefs({ trainDayFocus: el.value });
+        renderUI();
+      } else if (el.id === 'chk-night-edu') {
+        state.allowNightEdu = Boolean(el.checked);
+        savePrefs({ allowNightEdu: state.allowNightEdu });
+        renderUI();
       } else if (el.id === 'chk-tr-auto') {
         state.trAutoEnabled = Boolean(el.checked);
         savePrefs({ trAutoEnabled: state.trAutoEnabled });
@@ -5624,6 +6516,14 @@
         state.upgradeRawBurn = Math.max(0, Core.toNum(el.value, 0));
         savePrefs({ upgradeRawBurn: state.upgradeRawBurn });
         renderUI();
+      } else if (el.id === 'inp-target-eco') {
+        state.targetEco = Math.max(1, Math.min(999, Math.floor(Core.toNum(el.value, 190))));
+        savePrefs({ targetEco: state.targetEco });
+        renderUI();
+      } else if (el.id === 'inp-target-edu') {
+        state.targetEdu = Math.max(1, Math.min(999, Math.floor(Core.toNum(el.value, 190))));
+        savePrefs({ targetEdu: state.targetEdu });
+        renderUI();
       } else if (el.id === 'txt-tr-source') {
         state.trBoxSource = el.value;
       } else if (el.dataset && el.dataset.ov && el.tagName === 'INPUT') {
@@ -5638,6 +6538,10 @@
       if (btn.dataset.presetEnergy) {
         state.customEnergyValue = Core.toNum(btn.dataset.presetEnergy, 12500);
         savePrefs({ customEnergyValue: state.customEnergyValue });
+        renderUI();
+      } else if (btn.dataset.jumpTab) {
+        state.activeTab = btn.dataset.jumpTab;
+        savePrefs({ activeTab: state.activeTab });
         renderUI();
       } else if (btn.id === 'btn-toggle-tr-ui') {
         setTranslateUiHidden(!state.trUiHidden);
