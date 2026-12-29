@@ -15,7 +15,8 @@
 
 /*.user.js
   Content-Type: text/javascript; charset=utf-8
-  Cache-Control: public, max-age=300, must-revalidate
+  Cache-Control: no-cache, no-store, must-revalidate
+  CDN-Cache-Control: no-store
 
 /*.zip
   Cache-Control: public, max-age=300, must-revalidate
