@@ -67,14 +67,15 @@
                 <h1>Parlamentum <span>Helper</span></h1>
                 <p>HUD real-time &amp; 100% dinamis untuk <strong>parlamentum.org</strong> (termasuk <code>/dashboard</code>, <code>/company</code>, <code>/global-market</code>, <code>/messages</code>, dan <code>/press/article/...</code>): simulasi Minuman Energi &amp; lembur 12.500+, kalkulator produksi pabrik Besi/Senjata T1, kalkulator untung &amp; margin setelah pajak negara + saran harga jual, kekuatan serangan, <strong>terjemahan 1-klik artikel pers</strong> (deteksi bahasa otomatis ke Indonesia), serta <strong>auto-translate per pesan chat &amp; DM</strong> + terjemah ketikan Indonesia ke Turki, Spanyol, Inggris, dan bahasa lain.</p>
                 <div class="hero-actions">
-                    <a class="button button-primary" href="/Parlamentum-Helper.user.js?v=1.9.1"><i data-lucide="download"></i>Pasang Userscript v1.9.1</a>
+                    <a class="button button-primary" href="/Parlamentum-Helper.user.js?v=1.10.0"><i data-lucide="download"></i>Pasang Userscript v1.10.0</a>
                     <a class="button button-secondary" href="https://parlamentum.org/dashboard" target="_blank" rel="noopener noreferrer"><i data-lucide="external-link"></i>Buka Parlamentum</a>
                     <a class="button button-secondary" href="https://parlamentum.org/messages" target="_blank" rel="noopener noreferrer"><i data-lucide="messages-square"></i>Buka DM Parlamentum</a>
                 </div>
                 <div class="skill-list">
-                    <span class="skill">Userscript v1.9.1</span>
+                    <span class="skill">Userscript v1.10.0</span>
+                    <span class="skill">Strategi Antrian &amp; Pajak Impor</span>
                     <span class="skill">Batas Aman Lembur 20%</span>
-                    <span class="skill">Kalender .ics &amp; Pengingat</span>
+                    <span class="skill">Kalender .ics Anti-Bangun Tidur</span>
                     <span class="skill">Jadwal Latihan &amp; Tidur WIB</span>
                     <span class="skill">Analisis Untung Pegawai</span>
                     <span class="skill">100% Live API &amp; Dinamis</span>
@@ -101,7 +102,7 @@
                             <a class="skill" href="https://www.tampermonkey.net/" target="_blank" rel="noopener noreferrer">Chrome / Edge · Tampermonkey ↗</a>
                             <a class="skill" href="https://addons.mozilla.org/firefox/addon/violentmonkey/" target="_blank" rel="noopener noreferrer">Firefox · Violentmonkey ↗</a>
                         </div>
-                        <p>2. Klik tombol <strong>Pasang Userscript v1.9.1</strong> di atas, lalu konfirmasi pemasangan di Tampermonkey atau Violentmonkey.</p>
+                        <p>2. Klik tombol <strong>Pasang Userscript v1.10.0</strong> di atas, lalu konfirmasi pemasangan di Tampermonkey atau Violentmonkey.</p>
                         <p>3. Buka atau muat ulang <code>parlamentum.org</code> (halaman <code>/dashboard</code>, <code>/messages</code>, atau halaman game lainnya). Tombol melayang <strong>Parlamentum Helper</strong> muncul di kanan bawah (di atas tombol Obrolan Global) dan toolbar terjemahan otomatis menempel di Chat &amp; DM.</p>
                         <p>4. Jika Tampermonkey menanyakan izin akses lintas-domain ke <code>translate.googleapis.com</code> atau <code>api.mymemory.translated.net</code> untuk fitur translasi chat, pilih <strong>Selalu izinkan (Always allow)</strong>.</p>
                     </section>
@@ -109,7 +110,7 @@
                     <section class="content-card content-section">
                         <h2><i data-lucide="list-checks"></i>Fitur &amp; Cara Pakai</h2>
                         <p>1. <strong>⚡ Tab Produksi &amp; Batas Aman Margin 20%:</strong> Otomatis membaca stats, pabrik bahan baku &amp; olahan, skor kota/mahkota, konvoi, pajak produksi, dan stok Minuman Energi. Menampilkan hasil bersih per 1 shift, sisa menuju batas lembur, habis semua Minuman Energi, serta <strong>Batas Aman Minuman Energi konservatif (jaga margin ≥ 20%</strong> di antara jual bahan mentah vs olah jadi senjata, persentase bisa diubah) agar tidak pernah minus saat lembur.</p>
-                        <p>2. <strong>💰 Tab Untung, Penasihat Aset/Upgrade Pabrik, Jadwal Tidur &amp; Kalender (<code>.ics</code>):</strong> Menggabungkan <strong>Emas tunai, aset dagangan aktif di Pasar Global (termurah vs kalah harga), cadangan Valas (EUC), stok Minuman Energi, progres EXP &amp; kewajiban upgrade pabrik, serta jadwal latihan &amp; tidur</strong> — dilengkapi tombol <strong>📅 Simpan ke Kalender (.ics)</strong> + <strong>🔔 Pengingat Bunyi Tab</strong> (100% aman baca-saja) serta analisis untung/rugi pegawai di <code>/company</code>.</p>
+                        <p>2. <strong>💰 Tab Untung, Strategi Antrian Pasar Global (Pajak Impor >0% &amp; WTO), Jadwal Tidur &amp; Kalender (<code>.ics</code>):</strong> Menggabungkan <strong>Emas tunai, aset dagangan aktif + posisi antrian FIFO &amp; tembok jual di Pasar Global (termasuk kalkulator biaya akhir saat pajak impor > 0% &amp; keunggulan WTO), cadangan Valas, stok Minuman Energi, EXP upgrade pabrik, serta jadwal latihan &amp; tidur</strong> dengan tombol <strong>📅 Simpan ke Kalender (.ics)</strong> yang otomatis menggeser alarm ke jam bangunmu (tidak membangunkan saat tidur!). Analisis untung/rugi pegawai tetap tersedia rapi di dalam panel tanpa mengubah tampilan halaman <code>/company</code>.</p>
                         <p>3. <strong>⚔️ Tab Serangan &amp; Jam Selesai Latihan (WIB):</strong> Kalkulator serangan Senjata &amp; Kapal/Drone T1–T5 di wilayah perang pilihan, plus <strong>jam selesai latihan dalam WIB</strong> (langsung tampil di kotak Latihan dashboard seperti <code>Selesai 17.08 WIB</code> dan di bar atas panel).</p>
                         <p>4. <strong>🌐 Terjemah Artikel Pers (Baca &amp; Tulis), Chat &amp; DM + Tombol Sembunyikan/Recall:</strong> Di halaman baca artikel (<code>/press/article/...</code>), klik <strong>🌐 Terjemahkan Artikel ke Indonesia</strong> (deteksi bahasa otomatis + kembali ke asli). Di halaman tulis artikel (<code>/press/new</code>), komentar artikel, Chat, dan DM (<code>/messages</code>), ketik Bahasa Indonesia lalu tekan <strong>Alt + T</strong> untuk langsung menerjemahkan ke <strong>Turki / Spanyol / Inggris</strong> (di editor artikel menjaga format Markdown &amp; gambar). Klik <strong>✕ Sembunyikan</strong> (atau <strong>Alt + Shift + T</strong>) kapan saja agar tampilan kembali 100% normal, lalu klik <strong>🌐 Tampilkan Translate</strong> di kanan bawah untuk memunculkannya kembali.</p>
                     </section>
