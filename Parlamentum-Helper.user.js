@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         Parlamentum Helper — ED, Produksi, Profit, Serangan & Translate Chat
+// @name         Parlamentum Helper — Hitung Hasil, Untung, Serangan & Terjemah Chat
 // @namespace    https://posnew.com/tools
-// @version      1.2.2
-// @description  HUD real-time & 100% dinamis untuk Parlamentum.org: simulasi Energy Drink & lembur 12.500+, produksi pabrik RAW/T1, kalkulator Profit & Margin (HPP ED vs Global Market/Lokal/Bank Dunia + pajak negara + rekomendasi harga), monitor gudang & listing, radar countdown, kalkulator ROI upgrade, damage serangan, serta translasi otomatis per pesan chat non-ID/EN & translasi ketikan Indonesia ke Turki/Spanyol/Inggris.
+// @version      1.3.0
+// @description  Alat bantu real-time untuk Parlamentum.org (Bahasa Indonesia simpel & jelas): hitung hasil Besi & Senjata T1 dari Minuman Energi (termasuk lembur 12.500+), kalkulator untung Emas & margin keuntungan setelah pajak negara + saran harga jual Global Market, kalkulator kekuatan serangan, serta terjemahan otomatis chat & DM (/messages) ke Turki, Spanyol, Inggris, dll.
 // @author       Ikhsan Radiansyah (PosNew Hub)
 // @match        https://parlamentum.org/*
 // @downloadURL  https://posnew.com/Parlamentum-Helper.user.js
@@ -17,13 +17,13 @@
 // ==/UserScript==
 /* eslint-disable no-var */
 /**
- * Parlamentum Helper v1.2.0
- * - 100% READ-ONLY untuk mekanik game: tidak pernah mengirim aksi mutasi game (kerja, minum ED, beli/jual, serang, kirim chat otomatis).
- * - 100% DINAMIS: membaca stats, pabrik, konvoi, indeks wilayah, pajak negara, order book pasar
- *   global & lokal, valas, dan buyback Bank Dunia secara live dari API parlamentum.org.
- * - Translasi Chat & DM: otomatis menerjemahkan pesan non-ID/EN ke Bahasa Indonesia per pesan +
- *   toolbar terjemahan cepat ketikan Indonesia -> Turki / Spanyol / Inggris / bahasa lain langsung di kotak chat & DM (Alt+T).
- * - Rumus diverifikasi terhadap Buku Parlamentum (https://book.parlamentum.org/docs/id/formula-reference).
+ * Parlamentum Helper v1.3.0
+ * - 100% READ-ONLY untuk mekanik game: tidak pernah mengirim aksi mutasi game.
+ * - 100% DINAMIS: membaca stats, pabrik, konvoi, bonus kota/wilayah, pajak negara,
+ *   dan harga pasar secara live dari API parlamentum.org.
+ * - UI sederhana dengan Bahasa Indonesia sehari-hari tanpa singkatan membingungkan.
+ * - Terjemahan chat & DM (/messages): otomatis menerjemahkan pesan asing (non-ID/EN) +
+ *   toolbar ketik Indonesia -> Turki / Spanyol / Inggris (Alt+T).
  */
 (function (root, factory) {
   const core = factory();
@@ -106,7 +106,7 @@
   }
 
   function itemDisplayName(itemType, tier) {
-    const base = ITEM_LABELS[itemType] || String(itemType || 'Item').replace(/_/g, ' ');
+    const base = ITEM_LABELS[itemType] || String(itemType || 'Barang').replace(/_/g, ' ');
     if (!tier || String(itemType || '').endsWith('_RAW')) return base;
     return `${base} ${tier}`;
   }
@@ -143,7 +143,6 @@
       .replace(/@[A-Za-z0-9_[\]-]+/g, ' ')
       .replace(/[\d\s.,!?;:'"()[\]{}\-_/\\+*=#$%^&|~`<>]+/g, ' ')
       .trim();
-    // Require at least 2 letter characters (covers short words like "Ура!" or "evet" or "hola")
     const letters = clean.match(/\p{L}/gu);
     return Boolean(letters && letters.length >= 2);
   }
@@ -169,7 +168,6 @@
     if (!norm) return true;
     if (skipMode === 'none') return norm === 'id';
     if (skipMode === 'id_only') return ID_FAMILY_LANGS.has(norm);
-    // default 'id_en': skip Indonesian/Malay/regional Nusantara languages and English
     return ID_FAMILY_LANGS.has(norm) || norm === 'en';
   }
 
@@ -190,7 +188,7 @@
     return found ? found.short : (norm || '?').toUpperCase();
   }
 
-  // ===== 1. FORMULA KELELAHAN / LEMBUR (BOOK: energy-work & formula-reference) =====
+  // ===== 1. FORMULA KELELAHAN / LEMBUR =====
   function getFatigueParams(isPremium) {
     return isPremium
       ? { threshold: 12500, scale: 6250 }
@@ -223,7 +221,7 @@
     return k / (k + (e - f));
   }
 
-  // ===== 2. FORMULA PRODUKSI (BOOK: formula-reference) =====
+  // ===== 2. FORMULA PRODUKSI =====
   function calcSkillMultiplier(economySkill, education, level) {
     const eco = Math.max(0, toNum(economySkill, 0));
     const edu = Math.max(0, toNum(education, 0));
@@ -498,7 +496,7 @@
     const mfgMarketMarginPct = calcMarginPct(mfgMarketProfitPerUnit, mfgNetSellPrice);
     const mfgMarketRoiPct = calcRoiPct(mfgMarketProfitPerUnit, mfgMarketHpp);
 
-    function buildPriceRec(hpp, bestAsk, secondAsk, avg24h, label) {
+    function buildPriceRec(hpp, bestAsk, label) {
       const taxDiv = Math.max(0.01, 1 - exportTaxRate);
       const breakEven = ceilCent(hpp / taxDiv);
 
@@ -518,24 +516,23 @@
       if (bestAsk > 0) {
         const matchNet = matchPrice * taxDiv;
         const matchMargin = calcMarginPct(matchNet - hpp, matchNet);
-        const matchRoi = calcRoiPct(matchNet - hpp, hpp);
         if (bestAsk < breakEven) {
           recommended = breakEven;
-          strategyNote = `Harga pasar (${bestAsk.toFixed(2)}g) di bawah impas (${breakEven.toFixed(2)}g) — tahan jual atau olah dulu.`;
+          strategyNote = `Harga pasar (${bestAsk.toFixed(2)} Emas) masih di bawah modal (${breakEven.toFixed(2)} Emas). Sebaiknya tahan dulu atau olah jadi senjata.`;
         } else if (undercut >= breakEven && undercut >= targetPrice) {
           recommended = undercut;
           const uNet = undercut * taxDiv;
-          strategyNote = `Undercut di ${undercut.toFixed(2)}g (margin ${calcMarginPct(uNet - hpp, uNet).toFixed(1)}%, ROI +${calcRoiPct(uNet - hpp, hpp).toFixed(1)}%) — antre paling depan & tembus target.`;
+          strategyNote = `Jual di ${undercut.toFixed(2)} Emas (lebih murah 0,01 dari termurah) agar cepat laku dengan margin ${calcMarginPct(uNet - hpp, uNet).toFixed(1)}%.`;
         } else if (matchPrice >= breakEven) {
           recommended = matchPrice;
           if (targetPrice > matchPrice) {
-            strategyNote = `Match pasar ${matchPrice.toFixed(2)}g (margin ${matchMargin.toFixed(1)}%, ROI +${matchRoi.toFixed(1)}%), atau antre di ${targetPrice.toFixed(2)}g untuk target ${targetPct}%.`;
+            strategyNote = `Ikuti harga termurah ${matchPrice.toFixed(2)} Emas (margin ${matchMargin.toFixed(1)}%), atau pasang ${targetPrice.toFixed(2)} Emas untuk target margin ${targetPct}%.`;
           } else {
-            strategyNote = `Jual di ${matchPrice.toFixed(2)}g (margin ${matchMargin.toFixed(1)}%, ROI +${matchRoi.toFixed(1)}%) — sudah tembus target ${targetPct}%.`;
+            strategyNote = `Jual di ${matchPrice.toFixed(2)} Emas (margin ${matchMargin.toFixed(1)}%) — sudah melewati target ${targetPct}%.`;
           }
         }
       } else {
-        strategyNote = `Belum ada listing ${label} di Global Market — pasang di ${targetPrice.toFixed(2)}g.`;
+        strategyNote = `Belum ada penjual ${label} di Pasar Global — mulai dari ${targetPrice.toFixed(2)} Emas.`;
       }
 
       const recNet = recommended * taxDiv;
@@ -557,27 +554,14 @@
       };
     }
 
-    const rawRec = buildPriceRec(
-      rawHppPerUnit,
-      rawMarketPrice,
-      toNum(opts.rawSecondAsk, 0),
-      toNum(opts.rawAvg24h, 0),
-      'RAW'
-    );
-    const mfgRec = buildPriceRec(
-      mfgIntegratedHpp,
-      mfgMarketPrice,
-      toNum(opts.mfgSecondAsk, 0),
-      toNum(opts.mfgAvg24h, 0),
-      'MFG'
-    );
+    const rawRec = buildPriceRec(rawHppPerUnit, rawMarketPrice, 'Besi Mentah');
+    const mfgRec = buildPriceRec(mfgIntegratedHpp, mfgMarketPrice, 'Senjata T1');
 
-    const candidates = [
-      { id: 'RAW_DIRECT', label: 'Jual Bahan Baku Langsung', val: rawProfitPer1E },
-      { id: 'INTEGRATED', label: 'Mandiri: Produksi Bahan → Rakit Manufaktur', val: mfgIntegratedProfitPer1E },
-      { id: 'MARKET_CRAFT', label: 'Beli Bahan Market → Rakit Manufaktur', val: mfgMarketProfitPer1E }
-    ].filter((c) => Number.isFinite(c.val));
-    candidates.sort((a, b) => b.val - a.val);
+    // Compare direct RAW vs Integrated RAW->MFG for primary headline recommendation
+    const bestPrimary =
+      mfgRate && mfgMarketPrice > 0 && mfgIntegratedProfitPer1E > rawProfitPer1E
+        ? 'INTEGRATED'
+        : 'RAW_DIRECT';
 
     return {
       effFactor,
@@ -586,6 +570,7 @@
       importTaxRate,
       targetMode,
       targetPct,
+      bestPrimary,
       raw: {
         netPer1E: rawNetPer1E,
         hppPerUnit: rawHppPerUnit,
@@ -633,9 +618,7 @@
         profitPer1E: mfgMarketProfitPer1E,
         marginPct: mfgMarketMarginPct,
         roiPct: mfgMarketRoiPct
-      },
-      bestStrategy: candidates[0]?.id || 'RAW_DIRECT',
-      bestStrategyLabel: candidates[0]?.label || 'Jual Bahan Baku Langsung'
+      }
     };
   }
 
@@ -773,7 +756,7 @@
     return { secToReset, goldenActive, secToGolden, secToEdReady, maxDrinkCyclesBeforeReset };
   }
 
-  // ===== 3. FORMULA SERANGAN / COMBAT =====
+  // ===== 3. FORMULA SERANGAN =====
   function calcWeaponsPer10E(level) {
     const lv = Math.max(1, toNum(level, 1));
     return 1 + Math.floor(15 * Math.pow(lv / 120, 0.9));
@@ -1228,7 +1211,7 @@
 });
 
 // ============================================================================
-// BROWSER RUNTIME: API Interceptor + Chat Translator + Shadow DOM Draggable HUD
+// BROWSER RUNTIME: API Interceptor + Chat/DM Translator + Simple Shadow DOM HUD
 // ============================================================================
 (function () {
   'use strict';
@@ -1239,7 +1222,7 @@
   pageWin.__PARLAMENTUM_HELPER_LOADED__ = true;
 
   const Core = (typeof globalThis !== 'undefined' && globalThis.ParlamentumHelperCore) || window.ParlamentumHelperCore;
-  const VERSION = '1.2.2';
+  const VERSION = '1.3.0';
   const STORAGE_KEY = 'parlamentum_helper_prefs_v1';
   const HEADERS_KEY = 'parlamentum_helper_auth_hdrs_v2';
   const TR_CACHE_KEY = 'parlamentum_helper_tr_cache_v1';
@@ -1266,15 +1249,15 @@
     });
   }
 
-  function fmtGold(n, digits = 2) {
+  function fmtEmas(n, digits = 2) {
     if (!Number.isFinite(n)) return '—';
-    return `${fmtDec(n, digits)} g`;
+    return `${fmtDec(n, digits)} Emas`;
   }
 
-  function fmtSignedGold(n, digits = 2) {
+  function fmtSignedEmas(n, digits = 2) {
     if (!Number.isFinite(n)) return '—';
     const sign = n > 0 ? '+' : '';
-    return `${sign}${fmtDec(n, digits)} g`;
+    return `${sign}${fmtDec(n, digits)} Emas`;
   }
 
   function fmtPct(ratio, digits = 1) {
@@ -1316,8 +1299,7 @@
     } catch (_) {}
   }
 
-  // ---- Universal Captured API Headers (Authorization, x-device-id, x-fp, any x-*) ----
-  // Captures ALL auth/custom headers from Parlamentum's own successful /api/* requests!
+  // ---- Universal Captured API Headers ----
   const authHeaders = {};
   let hasVerifiedSpaHeaders = false;
   const FORBIDDEN_HDRS = new Set([
@@ -1397,9 +1379,7 @@
         }
       } catch (_) {}
       try {
-        if (typeof h.forEach === 'function') {
-          h.forEach((v, k) => put(k, v));
-        }
+        if (typeof h.forEach === 'function') h.forEach((v, k) => put(k, v));
       } catch (_) {}
       try {
         if (typeof h.get === 'function') {
@@ -1460,16 +1440,17 @@
         const preview = k === 'authorization' ? `${v.split(' ')[0]} …` : `${v.slice(0, 6)}…`;
         return `${k} (${preview})`;
       })
-      .join(' · ');
+      .join(', ');
   }
 
   loadStoredHeaders();
 
   // ---- Live Store ----
   const prefs = loadPrefs();
+  const VALID_TABS = new Set(['prod', 'profit', 'combat', 'chat']);
   const state = {
     open: Boolean(prefs.open),
-    activeTab: prefs.activeTab || 'prod',
+    activeTab: VALID_TABS.has(prefs.activeTab) ? prefs.activeTab : 'prod',
     syncing: false,
     lastSyncAt: 0,
     lastError: '',
@@ -1482,6 +1463,7 @@
     regionsById: {},
     regionsBySlug: {},
     regionDetails: {},
+    regionDetailsById: {},
     stateDetails: {},
     globalMarketRaw: null,
     globalMarketPulse: null,
@@ -1497,13 +1479,10 @@
 
     selectedRawCompanyId: prefs.selectedRawCompanyId || '',
     selectedMfgCompanyId: prefs.selectedMfgCompanyId || '',
-    customEnergyMode: prefs.customEnergyMode || 'target',
     customEnergyValue: Core.toNum(prefs.customEnergyValue, 15000),
     edCostGold: Core.toNum(prefs.edCostGold, 0.1),
-    targetMode: prefs.targetMode === 'roi' ? 'roi' : 'margin',
     targetPct: Core.toNum(prefs.targetPct, 35),
     assumeWtoBuyer: prefs.assumeWtoBuyer !== undefined ? Boolean(prefs.assumeWtoBuyer) : false,
-    profitEffMode: prefs.profitEffMode || 'normal',
     combatRegionSlug: prefs.combatRegionSlug || '',
     combatEnergyMode: prefs.combatEnergyMode || 'bar',
     combatCustomEnergy: Core.toNum(prefs.combatCustomEnergy, 300),
@@ -1514,17 +1493,15 @@
     upgradeMfgGold: Core.toNum(prefs.upgradeMfgGold, 285),
     upgradeMfgBurn: Core.toNum(prefs.upgradeMfgBurn, 1375),
 
-    // Chat translation state
     trAutoEnabled: prefs.trAutoEnabled !== undefined ? Boolean(prefs.trAutoEnabled) : true,
-    trSkipMode: prefs.trSkipMode || 'id_en', // 'id_en' | 'id_only' | 'none'
-    trReplyLang: prefs.trReplyLang || 'tr', // 'tr' | 'es' | 'en' | ...
+    trSkipMode: prefs.trSkipMode || 'id_en',
+    trReplyLang: prefs.trReplyLang || 'tr',
     trBoxSource: '',
     trBoxTarget: prefs.trBoxTarget || 'tr',
     trBoxResult: '',
-    trBoxMulti: null, // { tr, es, en }
+    trBoxMulti: null,
     trBoxBusy: false,
     trStatsCount: 0,
-    trLastDetectedForeignLang: '',
 
     overrides: {
       level: '',
@@ -1565,6 +1542,20 @@
     state.endpointStatus[key] = { ok, at: Date.now() };
   }
 
+  function storeRegionDetail(data, fallbackKey) {
+    if (!data || typeof data !== 'object') return;
+    const slug = data.slug || (fallbackKey && !String(fallbackKey).startsWith('cm') ? fallbackKey : '');
+    if (slug) state.regionDetails[slug] = data;
+    if (data.id) {
+      state.regionDetailsById[data.id] = data;
+      state.regionsById[data.id] = { ...(state.regionsById[data.id] || {}), ...data };
+    }
+    if (slug) {
+      state.regionsBySlug[slug] = { ...(state.regionsBySlug[slug] || {}), ...data };
+    }
+    markEndpoint('regionDetail', true);
+  }
+
   function ingestApiResponse(pathname, data) {
     if (!data || typeof data !== 'object') return;
     if (pathname === '/api/me') {
@@ -1574,6 +1565,13 @@
         state.domScrapedDrinks = ed;
         savePrefs({ lastKnownDrinks: ed });
       }
+      if (data.region && typeof data.region === 'object' && data.region.id) {
+        state.regionsById[data.region.id] = {
+          ...(state.regionsById[data.region.id] || {}),
+          ...data.region,
+          ...(state.regionDetailsById[data.region.id] || {})
+        };
+      }
       markEndpoint('me', true);
     } else if (pathname === '/api/companies') {
       state.companies = Array.isArray(data)
@@ -1581,6 +1579,15 @@
         : Array.isArray(data.companies)
         ? data.companies
         : [];
+      for (const c of state.companies) {
+        if (c?.region?.id) {
+          state.regionsById[c.region.id] = {
+            ...(state.regionsById[c.region.id] || {}),
+            ...c.region,
+            ...(state.regionDetailsById[c.region.id] || {})
+          };
+        }
+      }
       markEndpoint('companies', true);
     } else if (pathname === '/api/convoy') {
       state.convoy = data;
@@ -1589,17 +1596,18 @@
       const list = Array.isArray(data) ? data : Array.isArray(data.regions) ? data.regions : [];
       state.regionsList = list;
       for (const r of list) {
-        if (r && r.id) state.regionsById[r.id] = r;
-        if (r && r.slug) state.regionsBySlug[r.slug] = r;
+        if (!r) continue;
+        // Preserve already-fetched detailed infrastructure & city rank!
+        const existingDet = r.id ? state.regionDetailsById[r.id] : null;
+        if (r.id) state.regionsById[r.id] = { ...r, ...(existingDet || {}) };
+        const sKey = r.slug || r.code;
+        if (sKey) state.regionsBySlug[sKey] = { ...r, ...(state.regionDetails[sKey] || existingDet || {}) };
       }
       markEndpoint('regions', true);
     } else if (pathname.startsWith('/api/regions/')) {
-      const slug = decodeURIComponent(pathname.slice('/api/regions/'.length));
-      if (slug && !slug.includes('/')) {
-        state.regionDetails[slug] = data;
-        if (data.id) state.regionsById[data.id] = { ...(state.regionsById[data.id] || {}), ...data };
-        if (data.slug) state.regionsBySlug[data.slug] = { ...(state.regionsBySlug[data.slug] || {}), ...data };
-        markEndpoint('regionDetail', true);
+      const key = decodeURIComponent(pathname.slice('/api/regions/'.length));
+      if (key && !key.includes('/')) {
+        storeRegionDetail(data, key);
       }
     } else if (pathname.startsWith('/api/states/')) {
       const rest = pathname.slice('/api/states/'.length);
@@ -1643,7 +1651,7 @@
     scheduleRender();
   }
 
-  // ---- Intercept pageWin.fetch & XHR (Captures ALL auth headers from live 200 OK game requests) ----
+  // ---- Intercept pageWin.fetch & XHR ----
   const origFetch = pageWin.fetch.bind(pageWin);
   let pendingAutoSyncAfterCapture = false;
   let authSyncDebounce = null;
@@ -1698,7 +1706,6 @@
         promise
           .then((res) => {
             if (!res || !res.ok) return;
-            // Confirm headers from a genuinely 200 OK game request!
             if (Object.keys(reqCaptured).length > 0) {
               const changed = mergeCapturedHeaders(reqCaptured, true);
               if (changed || pendingAutoSyncAfterCapture || state.companies.length === 0) {
@@ -1748,13 +1755,8 @@
 
   async function apiGet(path) {
     const headers = { 'content-type': 'application/json', ...authHeaders };
-    const reqOpts = {
-      method: 'GET',
-      credentials: 'include',
-      headers
-    };
+    const reqOpts = { method: 'GET', credentials: 'include', headers };
 
-    // Pass cloned options into pageWin.fetch in Firefox Xray environments, and fall back to window.fetch if needed.
     let res;
     try {
       if (typeof cloneInto === 'function' && pageWin !== window) {
@@ -1766,7 +1768,6 @@
       res = await window.fetch(path, reqOpts);
     }
 
-    // If Parlamentum itself wrapped pageWin.fetch after document-start, try calling the current pageWin.fetch as fallback
     if (res && (res.status === 401 || res.status === 403) && pageWin.fetch && pageWin.fetch !== patchedFetchImpl) {
       try {
         const retryPage = await pageWin.fetch(
@@ -1790,7 +1791,7 @@
     return json;
   }
 
-  // ---- Cross-Origin Translation Engine (Google GTX + MyMemory fallback + LRU Cache) ----
+  // ---- Cross-Origin Translation Engine ----
   const trCache = new Map();
   const trInflight = new Map();
   const trQueue = [];
@@ -1813,8 +1814,7 @@
     trSaveTimer = setTimeout(() => {
       trSaveTimer = null;
       try {
-        const arr = [...trCache.entries()].slice(-400);
-        localStorage.setItem(TR_CACHE_KEY, JSON.stringify(arr));
+        localStorage.setItem(TR_CACHE_KEY, JSON.stringify([...trCache.entries()].slice(-400)));
       } catch (_) {}
     }, 1500);
   }
@@ -1846,12 +1846,8 @@
               reject(new Error(`HTTP ${resp.status}`));
             }
           },
-          onerror() {
-            reject(new Error('Network error'));
-          },
-          ontimeout() {
-            reject(new Error('Timeout'));
-          }
+          onerror() { reject(new Error('Network error')); },
+          ontimeout() { reject(new Error('Timeout')); }
         });
       } else {
         origFetch(url)
@@ -1865,7 +1861,6 @@
   }
 
   async function translateRawRequest(text, sl, tl) {
-    // 1. Primary: Google Translate GTX (free, supports auto-detect + returns detected language in data[2])
     try {
       const gUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(
         sl
@@ -1874,13 +1869,10 @@
       if (Array.isArray(data) && Array.isArray(data[0])) {
         const translated = data[0].map((seg) => (Array.isArray(seg) ? seg[0] || '' : '')).join('').trim();
         const detectedLang = Core.normalizeLangCode(typeof data[2] === 'string' ? data[2] : sl);
-        if (translated) {
-          return { translated, detectedLang, provider: 'google' };
-        }
+        if (translated) return { translated, detectedLang, provider: 'google' };
       }
     } catch (_) {}
 
-    // 2. Fallback: MyMemory
     const mmSl = sl === 'auto' ? 'autodetect' : sl;
     const mmUrl = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${encodeURIComponent(
       `${mmSl}|${tl}`
@@ -1931,17 +1923,13 @@
     return p;
   }
 
-  // ---- Chat & DM DOM Integration (React-Safe Native Setter + Per-Message Translation) ----
+  // ---- Chat & DM DOM Integration ----
   function setReactInputValue(el, value) {
     if (!el) return;
-    const proto =
-      el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     const desc = Object.getOwnPropertyDescriptor(proto, 'value');
-    if (desc && typeof desc.set === 'function') {
-      desc.set.call(el, value);
-    } else {
-      el.value = value;
-    }
+    if (desc && typeof desc.set === 'function') desc.set.call(el, value);
+    else el.value = value;
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
   }
@@ -1962,7 +1950,7 @@
       .ph-tr-line {
         display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px;
         margin-top: 3px; padding: 4px 8px; border-radius: 8px;
-        border-left: 2px solid #f59e0b; background: rgba(15,23,42,0.82);
+        border-left: 2px solid #f59e0b; background: rgba(15,23,42,0.84);
         color: #e2e8f0; font: 500 12px/1.4 Inter, system-ui, sans-serif;
         max-width: 100%; overflow-wrap: anywhere;
       }
@@ -2005,24 +1993,21 @@
 
   function extractChatMsgText(el) {
     if (!el) return '';
-    // For DM bubble: first <p> holds the message body, second <p> holds timestamp
     if (el.getAttribute('data-testid') === 'pm-bubble') {
       const firstP = el.querySelector('p');
       return firstP ? (firstP.innerText || firstP.textContent || '').trim() : '';
     }
-    // For public chat p[data-testid="chat-msg"]: collect direct text & non-link-card spans (skip our own nodes)
     const parts = [];
     for (const node of el.childNodes) {
       if (node.nodeType === Node.TEXT_NODE) {
         parts.push(node.textContent || '');
       } else if (node.nodeType === Node.ELEMENT_NODE) {
         if (node.classList.contains('ph-msg-tr-btn') || node.classList.contains('ph-tr-line')) continue;
-        if (node.tagName === 'A') continue; // skip article preview card; headline is separate if needed
+        if (node.tagName === 'A') continue;
         parts.push(node.innerText || node.textContent || '');
       }
     }
     let text = parts.join(' ').replace(/\s+/g, ' ').trim();
-    // If message was purely an article card (Turkish/Spanish newspaper share), translate card headline
     if (!text) {
       const cardLink = el.querySelector('a');
       if (cardLink) text = (cardLink.innerText || cardLink.textContent || '').replace(/\s+/g, ' ').trim();
@@ -2047,7 +2032,6 @@
   }
 
   function renderTranslationUnderMessage(anchorHost, result, isManual) {
-    // Remove previous line if any
     const prev = anchorHost.querySelector(':scope > .ph-tr-line');
     if (prev) prev.remove();
 
@@ -2066,7 +2050,6 @@
 
     const normSrc = Core.normalizeLangCode(result.detectedLang);
     if (normSrc && normSrc !== 'id' && normSrc !== 'ms') {
-      state.trLastDetectedForeignLang = normSrc;
       const replyBtn = document.createElement('button');
       replyBtn.type = 'button';
       replyBtn.className = 'ph-tr-reply';
@@ -2102,20 +2085,14 @@
     if (!text) return;
 
     const isPm = el.getAttribute('data-testid') === 'pm-bubble';
-    // Choose a React-safe host outside <p> for public chat, or inside bubble container for DM
     let trHost = isPm ? el : el.parentElement;
     if (!trHost) return;
 
-    // For public chat, ensure our translation renders cleanly below the bubble row
     if (!isPm) {
       const rowWrap = el.closest('span.group') || el.parentElement;
-      if (rowWrap && rowWrap.parentElement) {
-        trHost = rowWrap.parentElement;
-      }
-      // Make a dedicated sibling host right after rowWrap so each chat-msg keeps its own line
+      if (rowWrap && rowWrap.parentElement) trHost = rowWrap.parentElement;
       let ownHost = el.nextElementSibling;
       if (!ownHost || !ownHost.classList.contains('ph-msg-host')) {
-        // Check right after rowWrap instead if rowWrap is flex-row
         if (rowWrap && rowWrap.classList.contains('flex')) {
           ownHost = rowWrap.nextElementSibling;
           if (!ownHost || !ownHost.classList.contains('ph-msg-host')) {
@@ -2130,7 +2107,6 @@
       }
     }
 
-    // Add tiny manual translate button next to message if not yet added
     const btnParent = isPm ? el.querySelector('p:last-of-type') || el : el.closest('span.group') || el.parentElement;
     if (btnParent && !btnParent.querySelector(':scope > .ph-msg-tr-btn')) {
       const btn = document.createElement('button');
@@ -2168,7 +2144,6 @@
 
       translateText(text, 'auto', 'id', false)
         .then((res) => {
-          // Ensure message DOM didn't change while translating
           if (!el.isConnected || el.dataset.phTrText !== text) return;
           if (!res || !res.translated) return;
           if (Core.isSkippedAutoLang(res.detectedLang, state.trSkipMode)) return;
@@ -2188,7 +2163,7 @@
     const sel = bar.querySelector('.ph-c-sel');
     if (sel) sel.value = lang;
     const goBtn = bar.querySelector('.ph-c-go');
-    if (goBtn) goBtn.textContent = `🌐 ID → ${Core.langShortLabel(lang)} (Alt+T)`;
+    if (goBtn) goBtn.textContent = `🌐 Terjemahkan ke ${Core.langShortLabel(lang)} (Alt+T)`;
   }
 
   function attachComposerToolbar(inputEl) {
@@ -2203,8 +2178,6 @@
     bar.style.width = '100%';
     bar.style.boxSizing = 'border-box';
 
-    // CRITICAL: Never apply flex-basis: 100% inside a flex-column container (that stretches height 100% and crushes chat messages!).
-    // Only use flex-basis: 100% when the parent is a horizontal flex-row.
     try {
       const parentStyle = window.getComputedStyle(form.parentElement);
       const isFlexRow =
@@ -2220,9 +2193,9 @@
     }
 
     const quickLangs = [
-      { code: 'tr', label: 'TR 🇹🇷' },
-      { code: 'es', label: 'ES 🇪🇸' },
-      { code: 'en', label: 'EN 🇬🇧' }
+      { code: 'tr', label: 'Turki 🇹🇷' },
+      { code: 'es', label: 'Spanyol 🇪🇸' },
+      { code: 'en', label: 'Inggris 🇬🇧' }
     ];
     for (const q of quickLangs) {
       const b = document.createElement('button');
@@ -2230,14 +2203,13 @@
       b.className = 'ph-c-btn ph-c-lang';
       b.dataset.lang = q.code;
       b.textContent = q.label;
-      b.title = `Terjemahkan ketikan Indonesia ke ${q.code.toUpperCase()}`;
       b.addEventListener('click', () => setReplyLanguageEverywhere(q.code, false));
       bar.appendChild(b);
     }
 
     const sel = document.createElement('select');
     sel.className = 'ph-c-sel';
-    sel.setAttribute('aria-label', 'Pilih bahasa terjemahan');
+    sel.setAttribute('aria-label', 'Pilih bahasa tujuan lainnya');
     for (const l of Core.TRANSLATE_LANGS) {
       if (l.code === 'id') continue;
       const opt = document.createElement('option');
@@ -2252,13 +2224,13 @@
     const goBtn = document.createElement('button');
     goBtn.type = 'button';
     goBtn.className = 'ph-c-btn go ph-c-go';
-    goBtn.title = 'Terjemahkan teks Indonesia di kotak input (Shortcut: Alt+T)';
+    goBtn.title = 'Ubah ketikan Bahasa Indonesia menjadi bahasa pilihan (Shortcut: Alt+T)';
     bar.appendChild(goBtn);
 
     const undoBtn = document.createElement('button');
     undoBtn.type = 'button';
     undoBtn.className = 'ph-c-btn';
-    undoBtn.textContent = '↩ Asli';
+    undoBtn.textContent = '↩ Batal';
     undoBtn.hidden = true;
     undoBtn.title = 'Kembalikan teks Indonesia sebelum diterjemahkan';
     bar.appendChild(undoBtn);
@@ -2270,7 +2242,7 @@
     async function runTranslateInput() {
       const raw = String(inputEl.value || '').trim();
       if (!raw) {
-        status.textContent = 'Ketik dulu…';
+        status.textContent = 'Ketik pesan dulu…';
         setTimeout(() => { status.textContent = ''; }, 1400);
         inputEl.focus();
         return;
@@ -2286,9 +2258,9 @@
           let out = res.translated;
           if (maxLen > 0 && out.length > maxLen) {
             out = out.slice(0, maxLen);
-            status.textContent = `Dipotong ${maxLen} char`;
+            status.textContent = `Dipotong ${maxLen} huruf`;
           } else {
-            status.textContent = `✓ ID→${Core.langShortLabel(tl)}`;
+            status.textContent = `✓ Jadi ${Core.langShortLabel(tl)}`;
           }
           setReactInputValue(inputEl, out);
           undoBtn.hidden = false;
@@ -2377,7 +2349,6 @@
     });
     obs.observe(document.body, { childList: true, subtree: true, characterData: true });
 
-    // Re-scan when switching DM threads in /messages or chat tabs
     document.addEventListener(
       'click',
       (e) => {
@@ -2396,7 +2367,6 @@
     );
   }
 
-  // ---- Scrape Energy Drinks Fallback & Live API Sync ----
   function scrapeEnergyDrinksFromDom() {
     try {
       const bodyText = document.body ? document.body.innerText || '' : '';
@@ -2419,13 +2389,27 @@
     return null;
   }
 
+  function scrapeActiveRegionSlugFromDom() {
+    try {
+      const links = document.querySelectorAll('a[href*="/map?region="], a[href*="/region/"]');
+      for (const a of links) {
+        const href = a.getAttribute('href') || '';
+        const m1 = href.match(/[?&]region=([^&]+)/i);
+        if (m1 && m1[1]) return decodeURIComponent(m1[1]);
+        const m2 = href.match(/\/region\/([^/?#]+)/i);
+        if (m2 && m2[1]) return decodeURIComponent(m2[1]);
+      }
+    } catch (_) {}
+    return '';
+  }
+
   async function syncAllLive(userTriggered = false) {
     if (state.syncing) return;
     if (!hasUsableAuth()) loadStoredHeaders();
     if (!hasUsableAuth()) {
       pendingAutoSyncAfterCapture = true;
       state.lastError =
-        'Menunggu 1 trafik sesi game (klik menu/halaman apa saja di Parlamentum) agar header sesi tertangkap otomatis.';
+        'Klik salah satu menu di Parlamentum (misalnya Beranda atau Pabrik) agar data otomatis terhubung.';
       scheduleRender();
       return;
     }
@@ -2457,30 +2441,36 @@
           pendingAutoSyncAfterCapture = true;
         }
         const sampleErr = String(failedAuth[0].reason?.message || failedAuth[0].reason || '');
-        state.lastError = `Autentikasi API tertolak (${sampleErr}; hdr: ${hdrNames.join(', ') || 'kosong'}) — klik menu/refresh 1× di Parlamentum lalu tekan ↻ Sync.`;
+        state.lastError = `Gagal membaca data akun (${sampleErr}; header: ${hdrNames.join(', ') || 'kosong'}) — muat ulang halaman lalu klik Perbarui.`;
       }
 
-      const slugsToFetch = new Set();
+      // Stage 2: Fetch full region details (city rank/mahkota, industry, electricity, military, state taxes)
+      const regionTargets = new Set();
       const statesToFetch = new Set();
       const me = state.me;
 
-      function queueRegionById(regionId) {
-        if (!regionId) return;
-        const r = state.regionsById[regionId];
-        if (r && r.slug) slugsToFetch.add(r.slug);
+      function queueRegion(regionId, regionObj) {
+        const r = (regionId && state.regionsById[regionId]) || regionObj || null;
+        const slug = r?.slug || r?.code || r?.key || '';
+        if (slug) regionTargets.add(slug);
+        else if (regionId) regionTargets.add(regionId);
       }
 
       if (me) {
-        queueRegionById(me.regionId);
+        queueRegion(me.regionId, me.region);
         if (me.citizenStateId) statesToFetch.add(me.citizenStateId);
       }
       const { rawCompany, mfgCompany } = resolveSelectedCompanies();
-      if (rawCompany) queueRegionById(rawCompany.regionId);
-      if (mfgCompany) queueRegionById(mfgCompany.regionId);
-      if (state.combatRegionSlug) slugsToFetch.add(state.combatRegionSlug);
+      if (rawCompany) queueRegion(rawCompany.regionId, rawCompany.region);
+      if (mfgCompany) queueRegion(mfgCompany.regionId, mfgCompany.region);
+      if (state.combatRegionSlug) regionTargets.add(state.combatRegionSlug);
+
+      // Fallback from top navbar region link (e.g. /map?region=id-maluku) in case /api/regions omits slug
+      const domSlug = scrapeActiveRegionSlugFromDom();
+      if (domSlug) regionTargets.add(domSlug);
 
       const regionRes = await Promise.allSettled(
-        [...slugsToFetch].map((slug) => apiGet(`/api/regions/${encodeURIComponent(slug)}`))
+        [...regionTargets].map((key) => apiGet(`/api/regions/${encodeURIComponent(key)}`))
       );
       let currencyCode = '';
       for (const r of regionRes) {
@@ -2532,9 +2522,14 @@
 
   function getRegionDetailForId(regionId) {
     if (!regionId) return null;
+    if (state.regionDetailsById[regionId]) return state.regionDetailsById[regionId];
     const summary = state.regionsById[regionId];
-    const slug = summary?.slug;
+    const slug = summary?.slug || summary?.code;
     if (slug && state.regionDetails[slug]) return state.regionDetails[slug];
+    // Also check all loaded regionDetails by matching id
+    for (const det of Object.values(state.regionDetails)) {
+      if (det && det.id === regionId) return det;
+    }
     return summary || null;
   }
 
@@ -2542,9 +2537,9 @@
     if (!me) return null;
     const now = Date.now();
     const candidates = [
-      { label: 'Strength', at: me.strengthTrainingEndsAt },
-      { label: 'Education', at: me.educationTrainingEndsAt },
-      { label: 'Economy', at: me.economyTrainingEndsAt }
+      { label: 'Kekuatan', at: me.strengthTrainingEndsAt },
+      { label: 'Pendidikan', at: me.educationTrainingEndsAt },
+      { label: 'Ekonomi', at: me.economyTrainingEndsAt }
     ];
     for (const c of candidates) {
       if (c.at) {
@@ -2572,14 +2567,6 @@
 
     const apiDrinks = Core.extractEnergyDrinksFromMe(me);
     const liveDrinks = apiDrinks !== null ? apiDrinks : Core.toNum(state.domScrapedDrinks, 0);
-    const drinksSource =
-      ov.energyDrinks !== ''
-        ? 'Simulasi'
-        : apiDrinks !== null
-        ? 'API'
-        : state.domScrapedDrinks !== null
-        ? 'DOM'
-        : 'Manual';
 
     const livePremium =
       (me.premiumUntil && Date.parse(me.premiumUntil) > Date.now()) || convoy.premium === true;
@@ -2670,7 +2657,7 @@
         stateName: regionObj?.state?.name || stateObj?.name || 'Negara',
         cityRank: regionObj?.city?.rank || 0,
         crown,
-        ideology,
+        hasFullRegionIdx: Boolean(regionObj?.infrastructure?.indexes),
         ...Core.calcProductionRate({
           isRaw,
           economySkill,
@@ -2705,25 +2692,13 @@
     const rawReq = Core.getRawInputForProduct(mfgItemType, mfgTier);
 
     const rawBook = state.globalBook[rawSlotKey] || {
-      bestAsk: 0,
-      secondAsk: 0,
-      depth: [],
-      avg24h: 0,
-      units24h: 0,
-      totalVolume: 0
+      bestAsk: 0, secondAsk: 0, depth: [], avg24h: 0, units24h: 0, totalVolume: 0
     };
     const mfgBook = state.globalBook[mfgSlotKey] || {
-      bestAsk: 0,
-      secondAsk: 0,
-      depth: [],
-      avg24h: 0,
-      units24h: 0,
-      totalVolume: 0
+      bestAsk: 0, secondAsk: 0, depth: [], avg24h: 0, units24h: 0, totalVolume: 0
     };
     const rawBuyback = state.bankBuyback.prices[rawItemType] || {
-      pricePerUnitGold: 0,
-      price100Gold: 0,
-      avg100Gold: 0
+      pricePerUnitGold: 0, price100Gold: 0, avg100Gold: 0
     };
 
     const rawPriceGold = ov.rawPriceGold !== '' ? Math.max(0, Core.toNum(ov.rawPriceGold, 0)) : rawBook.bestAsk;
@@ -2731,20 +2706,12 @@
 
     const remainToThreshold = Math.max(0, threshold - workEnergyToday);
     const totalAvailableEnergy = energyDrinks + liveEnergy;
-    const customAddEnergy =
-      state.customEnergyMode === 'target'
-        ? Math.max(0, state.customEnergyValue - workEnergyToday)
-        : Math.max(0, state.customEnergyValue);
+    const customAddEnergy = Math.max(0, state.customEnergyValue - workEnergyToday);
 
     function runSim(rateObj, startE, addE) {
       if (!rateObj || addE <= 0) {
         return Core.simulateWorkSession({
-          startEnergyToday: startE,
-          addEnergy: 0,
-          shiftSize: energyMax,
-          threshold,
-          scale,
-          u: 1
+          startEnergyToday: startE, addEnergy: 0, shiftSize: energyMax, threshold, scale, u: 1
         });
       }
       return Core.simulateWorkSession({
@@ -2771,30 +2738,15 @@
     const simMfgOneShift = runSim(mfgRate, workEnergyToday, energyMax);
 
     const chainFullCap = Core.simulateIntegratedChain({
-      startEnergyToday: 0,
-      addEnergy: threshold,
-      shiftSize: energyMax,
-      threshold,
-      scale,
-      rawRate,
-      mfgRate,
-      rawPerMfg: rawReq.unitsPerOutput,
-      level
+      startEnergyToday: 0, addEnergy: threshold, shiftSize: energyMax, threshold, scale,
+      rawRate, mfgRate, rawPerMfg: rawReq.unitsPerOutput, level
     });
     const chainAllEd = Core.simulateIntegratedChain({
-      startEnergyToday: workEnergyToday,
-      addEnergy: energyDrinks,
-      shiftSize: energyMax,
-      threshold,
-      scale,
-      rawRate,
-      mfgRate,
-      rawPerMfg: rawReq.unitsPerOutput,
-      level
+      startEnergyToday: workEnergyToday, addEnergy: energyDrinks, shiftSize: energyMax, threshold, scale,
+      rawRate, mfgRate, rawPerMfg: rawReq.unitsPerOutput, level
     });
 
     const curMarginalEff = Core.marginalEfficiencyAt(workEnergyToday, threshold, scale);
-    const effFactorForProfit = state.profitEffMode === 'current' ? curMarginalEff : 1.0;
     const localRawBest = state.localAndFx.localBest[rawSlotKey]?.bestAskLocal || 0;
     const localMfgBest = state.localAndFx.localBest[mfgSlotKey]?.bestAskLocal || 0;
 
@@ -2803,21 +2755,17 @@
       rawRate,
       mfgRate,
       rawPerMfg: rawReq.unitsPerOutput,
-      efficiencyFactor: effFactorForProfit,
+      efficiencyFactor: 1.0,
       exportTaxRate: effectiveExportTaxRate,
       importTaxRate: effectiveImportTaxRate,
       incomeTaxRate: liveIncomeTaxRate,
       rawMarketPrice: rawPriceGold,
-      rawSecondAsk: rawBook.secondAsk,
-      rawAvg24h: rawBook.avg24h,
       mfgMarketPrice: mfgPriceGold,
-      mfgSecondAsk: mfgBook.secondAsk,
-      mfgAvg24h: mfgBook.avg24h,
       rawBuybackPrice: rawBuyback.pricePerUnitGold,
       rawLocalPrice: localRawBest,
       mfgLocalPrice: localMfgBest,
       fxLocalPerGold: state.localAndFx.bestLocalPerGold,
-      targetMode: state.targetMode,
+      targetMode: 'margin',
       targetPct: state.targetPct,
       threshold,
       scale
@@ -2832,8 +2780,6 @@
     const mfgRawStock = Core.toNum(mfgCompany?.rawStock, 0);
     const mfgRawCap = mfgRate?.storageCaps?.rawCap || 1;
     const mfgCraftableNow = Math.floor(mfgRawStock / rawReq.unitsPerOutput);
-    const mfgEnergyForStock =
-      mfgRate && mfgRate.estNetPer1E > 0 ? Math.ceil(mfgCraftableNow / mfgRate.estNetPer1E) : 0;
     const mfgRawNeededPerShift = simMfgOneShift.netUnits * rawReq.unitsPerOutput;
 
     const rawUpgrade = Core.calcUpgradeImpact({
@@ -2847,20 +2793,9 @@
       education,
       level
     });
-    const mfgUpgrade = Core.calcUpgradeImpact({
-      rateObj: mfgRate,
-      dailyEnergy: threshold * (econ.integrated.mfgEnergyShareRatio || 0.1),
-      unitNetSellGold: Math.max(0, econ.integrated.netSellPrice - rawReq.unitsPerOutput * rawPriceGold),
-      upgradeCostGold: state.upgradeMfgGold,
-      upgradeBurnRaw: state.upgradeMfgBurn,
-      rawOpportunityPrice: rawPriceGold,
-      economySkill,
-      education,
-      level
-    });
 
     const combatRegion =
-      (state.combatRegionSlug && state.regionDetails[state.combatRegionSlug]) ||
+      (state.combatRegionSlug && (state.regionDetails[state.combatRegionSlug] || state.regionsBySlug[state.combatRegionSlug])) ||
       userRegion ||
       rawRegion;
     const combatStateId = combatRegion?.state?.id || userStateId;
@@ -2881,11 +2816,7 @@
     else if (state.combatEnergyMode === 'custom') combatEnergy = Math.max(10, state.combatCustomEnergy);
 
     const weaponPrices = {};
-    const heavyPrices = {};
-    for (const t of Core.TIERS) {
-      weaponPrices[t] = state.globalBook[`WEAPON:${t}`]?.bestAsk || 0;
-      heavyPrices[t] = state.globalBook[`SHIP:${t}`]?.bestAsk || state.globalBook[`DRONE:${t}`]?.bestAsk || 0;
-    }
+    for (const t of Core.TIERS) weaponPrices[t] = state.globalBook[`WEAPON:${t}`]?.bestAsk || 0;
 
     const combat = Core.calcCombatTable({
       level: level + Core.toNum(state.combatWhatIfLv, 0),
@@ -2897,17 +2828,13 @@
       nationalism: combatNationalism,
       convoyForwardPct: combatForwardPct,
       capitalLost: Core.extractCapitalLost(userStateDetail),
-      weaponPrices,
-      heavyPrices
+      weaponPrices
     });
 
     const timers = Core.calcGameTimers(Date.now(), me.lastEnergyDrinkAt);
-    const activeTraining = getActiveTraining(me);
-
-    const hasOverride = Object.entries(ov).some(([k, v]) => {
-      if (k === 'isPremium' || k === 'combatNationalism') return v !== 'auto';
-      return v !== '';
-    });
+    const hasOverride = Object.entries(ov).some(([k, v]) =>
+      k === 'isPremium' || k === 'combatNationalism' ? v !== 'auto' : v !== ''
+    );
 
     return {
       me,
@@ -2921,7 +2848,6 @@
       energyMax,
       workEnergyToday,
       energyDrinks,
-      drinksSource,
       liveGold,
       isPremium,
       threshold,
@@ -2930,7 +2856,6 @@
       remainToThreshold,
       convoy,
       timers,
-      activeTraining,
       rawList,
       mfgList,
       rawCompany,
@@ -2956,10 +2881,9 @@
         mfgRawStock,
         mfgRawCap,
         mfgCraftableNow,
-        mfgEnergyForStock,
         mfgRawNeededPerShift
       },
-      upgrades: { raw: rawUpgrade, mfg: mfgUpgrade },
+      rawUpgrade,
       taxes: {
         stateName: userRegion?.state?.name || rawRegion?.state?.name || 'Negara',
         currencyCode: userRegion?.state?.currencyCode || 'EUC',
@@ -2984,13 +2908,11 @@
       econ,
       combat,
       combatRegion,
-      combatIdeology,
-      combatNationalism,
-      combatForwardPct
+      combatNationalism
     };
   }
 
-  // ---- Shadow DOM CSS (Positioned at bottom: 76px so it never blocks Parlamentum's Global Chat button) ----
+  // ---- Clean, Friendly Shadow DOM CSS ----
   const STYLES = `
     :host {
       all: initial;
@@ -3000,8 +2922,8 @@
       z-index: 2147483645;
       font-family: Inter, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
       color: #e5edf7;
-      font-size: 12.5px;
-      line-height: 1.45;
+      font-size: 13px;
+      line-height: 1.48;
     }
     *, *::before, *::after { box-sizing: border-box; }
     .visually-hidden {
@@ -3018,24 +2940,24 @@
       display: inline-flex;
       align-items: center;
       gap: 8px;
-      padding: 8px 13px;
+      padding: 9px 14px;
       border-radius: 999px;
-      border: 1px solid rgba(245, 158, 11, 0.48);
+      border: 1px solid rgba(245, 158, 11, 0.5);
       background: linear-gradient(135deg, rgba(13, 20, 34, 0.96), rgba(20, 31, 51, 0.96));
       color: #f8fafc;
-      font: 700 12px/1.2 Inter, system-ui, sans-serif;
+      font: 700 12.5px/1.2 Inter, system-ui, sans-serif;
       cursor: pointer;
-      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(255,255,255,0.06) inset;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.48);
       transition: transform .16s ease, border-color .16s ease;
     }
-    #launcher:hover { transform: translateY(-2px); border-color: rgba(245, 158, 11, 0.9); }
+    #launcher:hover { transform: translateY(-2px); border-color: rgba(245, 158, 11, 0.95); }
     #launcher .dot {
       width: 8px; height: 8px; border-radius: 50%;
       background: #10b981; box-shadow: 0 0 8px rgba(16, 185, 129, 0.8); flex: 0 0 auto;
     }
     #launcher .dot.warn { background: #f59e0b; box-shadow: 0 0 8px rgba(245, 158, 11, 0.8); }
     #launcher .pill-meta {
-      color: #94a3b8; font-weight: 600; font-size: 11px;
+      color: #cbd5e1; font-weight: 600; font-size: 11.5px;
       border-left: 1px solid rgba(148, 163, 184, 0.25); padding-left: 8px;
     }
     #launcher[hidden], #panel[hidden] { display: none !important; }
@@ -3045,115 +2967,101 @@
       position: fixed;
       right: 16px;
       bottom: 76px;
-      width: min(500px, calc(100vw - 20px));
+      width: min(480px, calc(100vw - 20px));
       max-height: min(84vh, 780px);
       display: flex;
       flex-direction: column;
       border-radius: 16px;
-      border: 1px solid rgba(148, 163, 184, 0.22);
-      background: rgba(10, 15, 26, 0.96);
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      background: rgba(10, 15, 26, 0.97);
       backdrop-filter: blur(12px);
-      box-shadow: 0 20px 55px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.05) inset;
+      box-shadow: 0 22px 58px rgba(0, 0, 0, 0.68);
       overflow: hidden;
     }
 
     .hdr {
       display: flex; align-items: center; justify-content: space-between; gap: 8px;
-      padding: 10px 12px;
-      background: linear-gradient(180deg, rgba(245, 158, 11, 0.13), rgba(15, 23, 42, 0.55));
+      padding: 11px 13px;
+      background: linear-gradient(180deg, rgba(245, 158, 11, 0.14), rgba(15, 23, 42, 0.55));
       border-bottom: 1px solid rgba(148, 163, 184, 0.16);
       flex: 0 0 auto;
     }
-    .hdr-left { display: flex; align-items: center; gap: 7px; min-width: 0; }
+    .hdr-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
     .drag-handle {
       display: inline-flex; align-items: center; justify-content: center;
-      width: 24px; height: 24px; border-radius: 7px;
-      border: 1px solid rgba(148, 163, 184, 0.22);
-      background: rgba(30, 41, 59, 0.7); color: #94a3b8;
+      width: 26px; height: 26px; border-radius: 7px;
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      background: rgba(30, 41, 59, 0.72); color: #94a3b8;
       cursor: grab; touch-action: none; -webkit-user-select: none; user-select: none;
       font-size: 13px; padding: 0; flex: 0 0 auto;
     }
     .drag-handle:hover { color: #f8fafc; border-color: rgba(245, 158, 11, 0.55); }
     .drag-handle.dragging { cursor: grabbing; background: rgba(245, 158, 11, 0.2); color: #fbbf24; }
-    .brand-title { font-weight: 800; font-size: 13px; color: #f8fafc; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .brand-sub { font-size: 10.5px; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .hdr-actions { display: flex; align-items: center; gap: 5px; flex: 0 0 auto; }
+    .brand-title { font-weight: 800; font-size: 13.5px; color: #f8fafc; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .brand-sub { font-size: 11px; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .hdr-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
 
     .icon-btn {
       display: inline-flex; align-items: center; justify-content: center; gap: 4px;
-      height: 26px; padding: 0 8px; border-radius: 7px;
-      border: 1px solid rgba(148, 163, 184, 0.22);
-      background: rgba(30, 41, 59, 0.75); color: #cbd5e1;
-      font: 700 11px/1 Inter, system-ui, sans-serif; cursor: pointer;
+      height: 28px; padding: 0 9px; border-radius: 8px;
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      background: rgba(30, 41, 59, 0.78); color: #cbd5e1;
+      font: 700 11.5px/1 Inter, system-ui, sans-serif; cursor: pointer;
     }
-    .icon-btn:hover { background: rgba(51, 65, 85, 0.9); color: #ffffff; border-color: rgba(245, 158, 11, 0.5); }
-    .icon-btn.primary { background: rgba(245, 158, 11, 0.18); border-color: rgba(245, 158, 11, 0.5); color: #fcd34d; }
+    .icon-btn:hover { background: rgba(51, 65, 85, 0.9); color: #ffffff; border-color: rgba(245, 158, 11, 0.55); }
+    .icon-btn.primary { background: rgba(245, 158, 11, 0.18); border-color: rgba(245, 158, 11, 0.52); color: #fcd34d; }
     .icon-btn:disabled { opacity: 0.55; cursor: wait; }
 
     .timer-strip {
       display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
-      padding: 5px 10px;
+      padding: 6px 12px;
       background: rgba(8, 13, 23, 0.85);
       border-bottom: 1px solid rgba(148, 163, 184, 0.12);
-      font-size: 10.5px; color: #94a3b8; flex: 0 0 auto;
+      font-size: 11px; color: #94a3b8; flex: 0 0 auto;
     }
     .timer-pill {
       display: inline-flex; align-items: center; gap: 4px;
-      padding: 2px 6px; border-radius: 6px;
-      background: rgba(30, 41, 59, 0.6); border: 1px solid rgba(148, 163, 184, 0.15);
+      padding: 2px 7px; border-radius: 6px;
+      background: rgba(30, 41, 59, 0.62); border: 1px solid rgba(148, 163, 184, 0.15);
       color: #cbd5e1; white-space: nowrap;
     }
     .timer-pill.hot { background: rgba(245, 158, 11, 0.18); border-color: rgba(245, 158, 11, 0.45); color: #fde68a; }
     .timer-pill.ok { background: rgba(16, 185, 129, 0.15); border-color: rgba(16, 185, 129, 0.4); color: #6ee7b7; }
 
-    .quick-nav {
-      display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none;
-      padding: 5px 10px; background: rgba(12, 19, 34, 0.72);
-      border-bottom: 1px solid rgba(148, 163, 184, 0.12); flex: 0 0 auto;
-    }
-    .quick-nav::-webkit-scrollbar { display: none; }
-    .qlink {
-      flex: 0 0 auto; text-decoration: none;
-      padding: 3px 7px; border-radius: 6px; font-size: 10.5px; font-weight: 700;
-      color: #94a3b8; background: rgba(30, 41, 59, 0.45); border: 1px solid rgba(148, 163, 184, 0.14);
-    }
-    .qlink:hover { color: #fde68a; border-color: rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.12); }
-
     .tabs {
-      display: grid; grid-template-columns: repeat(6, 1fr); gap: 3px;
-      padding: 6px 8px; background: rgba(15, 23, 42, 0.85);
-      border-bottom: 1px solid rgba(148, 163, 184, 0.14); flex: 0 0 auto;
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px;
+      padding: 7px 10px; background: rgba(15, 23, 42, 0.88);
+      border-bottom: 1px solid rgba(148, 163, 184, 0.15); flex: 0 0 auto;
     }
     .tab-btn {
       border: 1px solid transparent; background: transparent; color: #94a3b8;
-      font: 700 10.5px/1.2 Inter, system-ui, sans-serif;
-      padding: 6px 2px; border-radius: 8px; cursor: pointer;
+      font: 700 12px/1.2 Inter, system-ui, sans-serif;
+      padding: 8px 4px; border-radius: 9px; cursor: pointer;
       transition: background .15s, color .15s, border-color .15s;
-      white-space: nowrap;
     }
-    .tab-btn:hover { color: #e2e8f0; background: rgba(30, 41, 59, 0.6); }
+    .tab-btn:hover { color: #e2e8f0; background: rgba(30, 41, 59, 0.65); }
     .tab-btn[aria-selected="true"] {
-      background: rgba(245, 158, 11, 0.16); border-color: rgba(245, 158, 11, 0.48); color: #fde68a;
+      background: rgba(245, 158, 11, 0.18); border-color: rgba(245, 158, 11, 0.55); color: #fde68a;
     }
 
     .body {
-      overflow-y: auto; padding: 11px 12px 14px;
-      display: flex; flex-direction: column; gap: 10px; flex: 1 1 auto;
+      overflow-y: auto; padding: 12px 13px 15px;
+      display: flex; flex-direction: column; gap: 11px; flex: 1 1 auto;
     }
     .body::-webkit-scrollbar { width: 6px; }
     .body::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.28); border-radius: 99px; }
 
     .card {
-      background: rgba(18, 27, 45, 0.78);
-      border: 1px solid rgba(148, 163, 184, 0.15);
-      border-radius: 11px; padding: 10px 11px;
+      background: rgba(18, 27, 45, 0.82);
+      border: 1px solid rgba(148, 163, 184, 0.16);
+      border-radius: 12px; padding: 11px 12px;
     }
-    .card-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
-    .card-title { font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; color: #cbd5e1; }
+    .card-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 9px; }
+    .card-title { font-size: 12px; font-weight: 800; color: #f1f5f9; }
     .badge {
       display: inline-flex; align-items: center; gap: 4px;
-      padding: 2px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 700;
-      border: 1px solid rgba(148, 163, 184, 0.25); background: rgba(30, 41, 59, 0.8); color: #cbd5e1;
+      padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 700;
+      border: 1px solid rgba(148, 163, 184, 0.25); background: rgba(30, 41, 59, 0.82); color: #cbd5e1;
       white-space: nowrap;
     }
     .badge.ok { background: rgba(16, 185, 129, 0.16); border-color: rgba(16, 185, 129, 0.45); color: #6ee7b7; }
@@ -3161,17 +3069,16 @@
     .badge.bad { background: rgba(239, 68, 68, 0.16); border-color: rgba(239, 68, 68, 0.45); color: #fca5a5; }
     .badge.info { background: rgba(56, 189, 248, 0.16); border-color: rgba(56, 189, 248, 0.45); color: #7dd3fc; }
 
-    .kpi-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
+    .kpi-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
     .kpi-grid.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .kpi-grid.cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
     .kpi {
-      background: rgba(10, 16, 28, 0.72);
-      border: 1px solid rgba(148, 163, 184, 0.13);
-      border-radius: 9px; padding: 7px 8px; min-width: 0;
+      background: rgba(10, 16, 28, 0.76);
+      border: 1px solid rgba(148, 163, 184, 0.14);
+      border-radius: 10px; padding: 8px 9px; min-width: 0;
     }
-    .kpi-label { font-size: 10px; color: #94a3b8; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .kpi-val { font-size: 13px; font-weight: 800; color: #f8fafc; margin-top: 2px; }
-    .kpi-sub { font-size: 10px; color: #94a3b8; margin-top: 1px; }
+    .kpi-label { font-size: 10.5px; color: #94a3b8; font-weight: 600; }
+    .kpi-val { font-size: 15px; font-weight: 800; color: #f8fafc; margin-top: 2px; }
+    .kpi-sub { font-size: 10.5px; color: #94a3b8; margin-top: 2px; }
 
     .pos { color: #34d399 !important; }
     .neg { color: #f87171 !important; }
@@ -3179,80 +3086,100 @@
     .sky { color: #38bdf8 !important; }
     .warn-txt { color: #fcd34d !important; }
 
-    .bar-wrap { margin-top: 6px; }
+    .bar-wrap { margin-top: 8px; }
     .bar-track {
-      height: 7px; border-radius: 99px; background: rgba(30, 41, 59, 0.9);
+      height: 8px; border-radius: 99px; background: rgba(30, 41, 59, 0.9);
       overflow: hidden; border: 1px solid rgba(148, 163, 184, 0.15);
     }
     .bar-fill { height: 100%; background: linear-gradient(90deg, #10b981, #f59e0b); border-radius: 99px; transition: width .2s ease; }
     .bar-fill.over { background: linear-gradient(90deg, #f59e0b, #ef4444); }
-    .bar-meta { display: flex; justify-content: space-between; font-size: 10.5px; color: #94a3b8; margin-top: 3px; }
+    .bar-meta { display: flex; justify-content: space-between; font-size: 11px; color: #94a3b8; margin-top: 4px; }
 
-    .row { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
-    .field { display: flex; flex-direction: column; gap: 3px; flex: 1 1 95px; min-width: 0; }
-    .field label { font-size: 10.5px; font-weight: 700; color: #94a3b8; }
+    .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .field { display: flex; flex-direction: column; gap: 4px; flex: 1 1 110px; min-width: 0; }
+    .field label { font-size: 11px; font-weight: 700; color: #cbd5e1; }
     input[type="number"], input[type="text"], select, textarea {
-      width: 100%; padding: 5px 8px; border-radius: 7px;
-      border: 1px solid rgba(148, 163, 184, 0.24);
-      background: rgba(9, 14, 24, 0.9); color: #f8fafc;
-      font: 600 12px/1.3 Inter, system-ui, sans-serif; outline: none;
+      width: 100%; padding: 6px 9px; border-radius: 8px;
+      border: 1px solid rgba(148, 163, 184, 0.26);
+      background: rgba(9, 14, 24, 0.92); color: #f8fafc;
+      font: 600 12.5px/1.3 Inter, system-ui, sans-serif; outline: none;
     }
-    input[type="number"], input[type="text"], select { height: 30px; }
-    textarea { min-height: 66px; resize: vertical; font-weight: 500; }
-    input:focus, select:focus, textarea:focus { border-color: #f59e0b; box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.18); }
+    input[type="number"], input[type="text"], select { height: 32px; }
+    textarea { min-height: 68px; resize: vertical; font-weight: 500; }
+    input:focus, select:focus, textarea:focus { border-color: #f59e0b; box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.2); }
 
-    .chip-row { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+    .chip-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
     .chip {
-      border: 1px solid rgba(148, 163, 184, 0.24); background: rgba(30, 41, 59, 0.65); color: #cbd5e1;
-      border-radius: 7px; padding: 4px 8px; font: 700 11px/1.2 Inter, system-ui, sans-serif; cursor: pointer;
+      border: 1px solid rgba(148, 163, 184, 0.26); background: rgba(30, 41, 59, 0.68); color: #cbd5e1;
+      border-radius: 8px; padding: 5px 9px; font: 700 11.5px/1.2 Inter, system-ui, sans-serif; cursor: pointer;
     }
-    .chip:hover { border-color: rgba(245, 158, 11, 0.55); color: #fde68a; }
-    .chip.active { background: rgba(245, 158, 11, 0.2); border-color: rgba(245, 158, 11, 0.7); color: #fde68a; }
+    .chip:hover { border-color: rgba(245, 158, 11, 0.6); color: #fde68a; }
+    .chip.active { background: rgba(245, 158, 11, 0.22); border-color: rgba(245, 158, 11, 0.75); color: #fde68a; }
 
-    table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
     th {
-      text-align: left; font-size: 10px; font-weight: 700; text-transform: uppercase;
-      letter-spacing: 0.03em; color: #94a3b8; padding: 5px 4px;
-      border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+      text-align: left; font-size: 10.5px; font-weight: 700; color: #94a3b8;
+      padding: 6px 5px; border-bottom: 1px solid rgba(148, 163, 184, 0.2);
     }
-    td { padding: 6px 4px; border-bottom: 1px solid rgba(148, 163, 184, 0.09); vertical-align: middle; }
+    td { padding: 8px 5px; border-bottom: 1px solid rgba(148, 163, 184, 0.1); vertical-align: middle; }
     tr:last-child td { border-bottom: 0; }
     th.r, td.r { text-align: right; }
 
     .callout {
-      padding: 8px 10px; border-radius: 9px;
-      border: 1px solid rgba(245, 158, 11, 0.35); background: rgba(245, 158, 11, 0.1);
-      color: #fde68a; font-size: 11.5px;
+      padding: 9px 11px; border-radius: 10px;
+      border: 1px solid rgba(245, 158, 11, 0.38); background: rgba(245, 158, 11, 0.11);
+      color: #fde68a; font-size: 12px; line-height: 1.5;
     }
-    .callout.ok { border-color: rgba(16, 185, 129, 0.35); background: rgba(16, 185, 129, 0.1); color: #a7f3d0; }
-    .callout.bad { border-color: rgba(239, 68, 68, 0.4); background: rgba(239, 68, 68, 0.12); color: #fecaca; }
-    .callout.info { border-color: rgba(56, 189, 248, 0.35); background: rgba(56, 189, 248, 0.1); color: #bae6fd; }
+    .callout.ok { border-color: rgba(16, 185, 129, 0.4); background: rgba(16, 185, 129, 0.11); color: #a7f3d0; }
+    .callout.bad { border-color: rgba(239, 68, 68, 0.45); background: rgba(239, 68, 68, 0.13); color: #fecaca; }
+    .callout.info { border-color: rgba(56, 189, 248, 0.38); background: rgba(56, 189, 248, 0.11); color: #bae6fd; }
 
     .toggle-line {
       display: flex; align-items: center; justify-content: space-between; gap: 8px;
-      padding: 6px 8px; border-radius: 8px;
-      background: rgba(10, 16, 28, 0.65); border: 1px solid rgba(148, 163, 184, 0.12);
-      font-size: 11.5px;
+      padding: 7px 9px; border-radius: 9px;
+      background: rgba(10, 16, 28, 0.68); border: 1px solid rgba(148, 163, 184, 0.14);
+      font-size: 12px;
     }
-    .toggle-line input[type="checkbox"] { width: 15px; height: 15px; accent-color: #f59e0b; cursor: pointer; }
+    .toggle-line input[type="checkbox"] { width: 16px; height: 16px; accent-color: #f59e0b; cursor: pointer; }
+
+    .strat-box {
+      padding: 10px 11px; border-radius: 10px;
+      border: 1px solid rgba(148, 163, 184, 0.18); background: rgba(10, 16, 28, 0.72);
+    }
+    .strat-box.best { border-color: rgba(16, 185, 129, 0.55); background: rgba(16, 185, 129, 0.08); }
+
+    details.fold {
+      background: rgba(15, 23, 42, 0.72);
+      border: 1px solid rgba(148, 163, 184, 0.16);
+      border-radius: 10px;
+      padding: 8px 11px;
+    }
+    details.fold > summary {
+      cursor: pointer;
+      font-weight: 700;
+      font-size: 12px;
+      color: #cbd5e1;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    details.fold > summary::after { content: '▾'; color: #f59e0b; font-size: 13px; }
+    details.fold[open] > summary::after { content: '▴'; }
+    details.fold[open] > summary { margin-bottom: 9px; color: #fde68a; }
 
     .foot {
       display: flex; align-items: center; justify-content: space-between; gap: 8px;
-      padding: 7px 12px; border-top: 1px solid rgba(148, 163, 184, 0.14);
-      background: rgba(11, 18, 31, 0.9); font-size: 10.5px; color: #94a3b8; flex: 0 0 auto;
+      padding: 8px 13px; border-top: 1px solid rgba(148, 163, 184, 0.14);
+      background: rgba(11, 18, 31, 0.92); font-size: 11px; color: #94a3b8; flex: 0 0 auto;
     }
     .foot a { color: #fbbf24; text-decoration: none; font-weight: 700; }
     .foot a:hover { text-decoration: underline; }
-    .tiny { font-size: 10.5px; color: #94a3b8; }
-    .sep { height: 1px; background: rgba(148, 163, 184, 0.14); margin: 7px 0; }
-    .strat-box {
-      padding: 8px 9px; border-radius: 9px;
-      border: 1px solid rgba(148, 163, 184, 0.16); background: rgba(10, 16, 28, 0.65);
-    }
-    .strat-box.best { border-color: rgba(16, 185, 129, 0.55); background: rgba(16, 185, 129, 0.08); }
+    .tiny { font-size: 11px; color: #94a3b8; line-height: 1.45; }
+    .sep { height: 1px; background: rgba(148, 163, 184, 0.14); margin: 8px 0; }
   `;
 
-  // ---- Tab Renderers ----
+  // ---- TAB 1: PRODUKSI (Hitung Hasil Besi & Senjata T1) ----
   function renderProdTab(s) {
     const rawComp = s.rawCompany;
     const mfgComp = s.mfgCompany;
@@ -3261,16 +3188,20 @@
     const pctCap = Math.min(100, (s.workEnergyToday / s.threshold) * 100);
     const overCap = s.workEnergyToday > s.threshold;
 
+    const rawItemName = Core.itemDisplayName(s.rawItemType, 'T1');
+    const mfgItemName = Core.itemDisplayName(s.mfgItemType, s.mfgTier);
+    const shiftsNeededToCap = Math.ceil(s.remainToThreshold / Math.max(1, s.energyMax));
+
     const rawOptions = s.rawList.length
       ? s.rawList
           .map(
             (c) =>
               `<option value="${esc(c.id)}" ${rawComp && c.id === rawComp.id ? 'selected' : ''}>${esc(
                 c.name
-              )} (${esc(Core.itemDisplayName(c.produces, c.tier))} · Lv ${Core.toNum(c.level, 1)})</option>`
+              )} (Level ${Core.toNum(c.level, 1)})</option>`
           )
           .join('')
-      : `<option value="">Belum ada pabrik RAW terdeteksi</option>`;
+      : `<option value="">Menunggu data pabrik…</option>`;
 
     const mfgOptions = s.mfgList.length
       ? s.mfgList
@@ -3278,66 +3209,68 @@
             (c) =>
               `<option value="${esc(c.id)}" ${mfgComp && c.id === mfgComp.id ? 'selected' : ''}>${esc(
                 c.name
-              )} (${esc(Core.itemDisplayName(c.produces, c.tier))} · Lv ${Core.toNum(c.level, 1)})</option>`
+              )} (Level ${Core.toNum(c.level, 1)})</option>`
           )
           .join('')
-      : `<option value="">Belum ada pabrik Manufaktur terdeteksi</option>`;
+      : `<option value="">Menunggu data pabrik…</option>`;
 
-    const rawItemName = Core.itemDisplayName(s.rawItemType, 'T1');
-    const mfgItemName = Core.itemDisplayName(s.mfgItemType, s.mfgTier);
-    const shiftsNeededToCap = Math.ceil(s.remainToThreshold / Math.max(1, s.energyMax));
-    const canFinishBeforeReset = shiftsNeededToCap <= s.timers.maxDrinkCyclesBeforeReset;
-
-    const rows = [
-      { label: `1 Shift Penuh (${fmtInt(s.energyMax)} E)`, sim: s.sims.oneShift, note: 'Dari posisi energi hari ini' },
+    const scenarios = [
       {
-        label: `Sisa ke ${fmtInt(s.threshold)}`,
-        sim: s.sims.remainToCap,
-        note:
+        title: `1× Kerja Penuh (${fmtInt(s.energyMax)} energi)`,
+        sub: `Dipotong pajak negara ${fmtInt(s.sims.oneShift.taxUnits)} ${rawItemName}`,
+        sim: s.sims.oneShift
+      },
+      {
+        title: `Sisa sampai ${fmtInt(s.threshold)} energi`,
+        sub:
           s.remainToThreshold > 0
-            ? `100% eff · ${shiftsNeededToCap}× minum (${canFinishBeforeReset ? 'sempat sblm reset' : 'mepet reset UTC!'})`
-            : 'Sudah melewati ambang lembur!'
+            ? `Butuh ${fmtInt(s.remainToThreshold)} energi (hasil penuh 100%)`
+            : `Hari ini sudah lewat batas ${fmtInt(s.threshold)}`,
+        sim: s.sims.remainToCap
       },
-      { label: `Full 0 → ${fmtInt(s.threshold)}`, sim: s.sims.fullFreshCap, note: 'Target harian optimal penuh' },
       {
-        label: `Habis Semua ED (${fmtInt(s.energyDrinks)})`,
-        sim: s.sims.allEd,
-        note:
+        title: `Penuh 0 → ${fmtInt(s.threshold)} energi`,
+        sub: `Target 1 hari paling optimal (tanpa lembur)`,
+        sim: s.sims.fullFreshCap
+      },
+      {
+        title: `Habiskan semua ${fmtInt(s.energyDrinks)} Minuman Energi`,
+        sub:
           s.sims.allEd.overtimeEnergyUsed > 0
-            ? `Lembur ${fmtInt(s.sims.allEd.overtimeEnergyUsed)} E · Hilang ${fmtInt(s.sims.allEd.lostToOvertime)} unit`
-            : 'Semua ED di zona 100%'
+            ? `Total ${fmtInt(s.sims.allEd.endEnergyToday)} energi (${fmtInt(s.sims.allEd.overtimeEnergyUsed)} kena lembur, berkurang ${fmtInt(s.sims.allEd.lostToOvertime)} unit)`
+            : `Semua masih di batas normal 100%`,
+        sim: s.sims.allEd
       },
       {
-        label:
-          state.customEnergyMode === 'target'
-            ? `Target Harian ${fmtInt(state.customEnergyValue)} E`
-            : `Tambah +${fmtInt(state.customEnergyValue)} E`,
-        sim: s.sims.custom,
-        note:
+        title: `Sampai target ${fmtInt(state.customEnergyValue)} energi`,
+        sub:
           s.sims.custom.overtimeEnergyUsed > 0
-            ? `Eff akhir ${fmtPct(s.sims.custom.endMarginalEfficiency)} · Hilang ${fmtInt(s.sims.custom.lostToOvertime)}`
-            : `Eff akhir ${fmtPct(s.sims.custom.endMarginalEfficiency)}`
+            ? `Tambah ${fmtInt(s.sims.custom.addEnergy)} energi (efisiensi akhir ${fmtPct(s.sims.custom.endMarginalEfficiency, 0)})`
+            : `Tambah ${fmtInt(s.sims.custom.addEnergy)} energi (masih normal 100%)`,
+        sim: s.sims.custom
       }
     ];
 
-    const tableRowsHtml = rows
-      .map((r) => {
-        const sellNet = Core.calcGlobalSellProceeds(
-          r.sim.netUnits,
+    const tableRows = scenarios
+      .map((sc) => {
+        const netSell = Core.calcGlobalSellProceeds(
+          sc.sim.netUnits,
           s.rawPriceGold,
           s.taxes.effectiveExportTaxRate
         ).netGold;
-        const edCost = r.sim.addEnergy * state.edCostGold;
-        const profit = sellNet - edCost;
-        const marginPct = Core.calcMarginPct(profit, sellNet);
+        const modal = sc.sim.addEnergy * state.edCostGold;
+        const untung = netSell - modal;
+        const margin = Core.calcMarginPct(untung, netSell);
         return `
           <tr>
-            <td><strong>${esc(r.label)}</strong><div class="tiny">${esc(r.note)}</div></td>
-            <td class="r num">${fmtInt(r.sim.addEnergy)}</td>
-            <td class="r num"><strong class="gold">${fmtInt(r.sim.netUnits)}</strong><div class="tiny">pjk ${fmtInt(r.sim.taxUnits)}</div></td>
+            <td>
+              <strong>${esc(sc.title)}</strong>
+              <div class="tiny">${esc(sc.sub)}</div>
+            </td>
+            <td class="r num"><strong class="gold">${fmtInt(sc.sim.netUnits)}</strong></td>
             <td class="r num">
-              <strong class="${profit >= 0 ? 'pos' : 'neg'}">${s.rawPriceGold > 0 ? fmtSignedGold(profit, 1) : '—'}</strong>
-              <div class="tiny">${s.rawPriceGold > 0 ? `Mgn ${fmtDec(marginPct, 1)}%` : `HPP ${fmtGold(edCost, 1)}`}</div>
+              <strong class="${untung >= 0 ? 'pos' : 'neg'}">${s.rawPriceGold > 0 ? fmtSignedEmas(untung, 1) : '—'}</strong>
+              <div class="tiny">${s.rawPriceGold > 0 ? `Margin ${fmtDec(margin, 1)}%` : ''}</div>
             </td>
           </tr>`;
       })
@@ -3345,509 +3278,343 @@
 
     const stopE = s.econ.raw.overtimeStopE;
     const stopChainE = s.econ.integrated.overtimeStopE;
-    const stopCallout =
+    const stopAdvice =
       s.rawPriceGold > 0
         ? stopE > 0
           ? `<div class="callout ${s.workEnergyToday > stopE ? 'bad' : 'info'}">
-              <strong>Batas Stop Lembur Optimal (HPP ${fmtGold(state.edCostGold)}/ED):</strong><br>
-              • Jual ${esc(rawItemName)} (${fmtGold(s.rawPriceGold)}): berhenti di <strong class="num">${fmtInt(stopE)} E/hari</strong> (di atas ini tiap ED rugi).<br>
+              <strong>💡 Saran Batas Lembur (Modal ${fmtEmas(state.edCostGold)} / Minuman Energi):</strong><br>
+              • Kalau jual ${esc(rawItemName)} (${fmtEmas(s.rawPriceGold)}): masih untung sampai <strong class="num">${fmtInt(stopE)} energi/hari</strong>.<br>
               ${
                 mfgRate && s.mfgPriceGold > 0 && stopChainE > 0
-                  ? `• Rantai Mandiri → ${esc(mfgItemName)} (${fmtGold(s.mfgPriceGold)}): berhenti di <strong class="num">${fmtInt(stopChainE)} E/hari</strong>.`
+                  ? `• Kalau diolah jadi ${esc(mfgItemName)} (${fmtEmas(s.mfgPriceGold)}): masih untung sampai <strong class="num">${fmtInt(stopChainE)} energi/hari</strong>.`
                   : ''
               }
+              <div class="tiny" style="color:inherit;opacity:.88;margin-top:2px;">Lewat batas tersebut, biaya 1 kaleng Minuman Energi lebih mahal daripada hasil tambahannya.</div>
             </div>`
-          : `<div class="callout bad"><strong>Peringatan:</strong> Pada harga ${esc(rawItemName)} ${fmtGold(s.rawPriceGold)} &amp; HPP ${fmtGold(state.edCostGold)}/ED, produksi langsung saat ini belum menutup HPP ED bahkan sebelum lembur.</div>`
+          : `<div class="callout bad"><strong>Perhatian:</strong> Harga ${esc(rawItemName)} (${fmtEmas(s.rawPriceGold)}) saat ini belum menutup modal Minuman Energi (${fmtEmas(state.edCostGold)}).</div>`
         : '';
 
-    const chainHtml =
-      rawRate && mfgRate
-        ? `
-      <div class="card">
-        <div class="card-hd">
-          <span class="card-title">Rantai Mandiri: ${esc(rawItemName)} → ${esc(mfgItemName)}</span>
-          <span class="badge info">1 ${esc(mfgItemName)} = ${fmtInt(s.rawReq.unitsPerOutput)} ${esc(rawItemName)}</span>
-        </div>
-        <div class="tiny" style="margin-bottom:7px;">
-          Rasio energi optimal: <strong class="num">${fmtPct(s.econ.integrated.rawEnergyShareRatio)}</strong> pabrik RAW ·
-          <strong class="num">${fmtPct(s.econ.integrated.mfgEnergyShareRatio)}</strong> pabrik ${esc(mfgItemName)}
-          (1 shift ${fmtInt(s.energyMax)} E di ${esc(mfgComp.name)} = <strong class="num">${fmtInt(s.sims.mfgOneShift.netUnits)}</strong> ${esc(mfgItemName)}, butuh ${fmtInt(s.storage.mfgRawNeededPerShift)} bahan).
-        </div>
-        <div class="kpi-grid cols-2">
-          <div class="kpi">
-            <div class="kpi-label">Full 0 → ${fmtInt(s.threshold)} E</div>
-            <div class="kpi-val num gold">${fmtInt(s.sims.chainFullCap.mfgProduced)} ${esc(mfgItemName)}</div>
-            <div class="kpi-sub num">RAW ${fmtInt(s.sims.chainFullCap.rawEnergy)} E (${fmtInt(s.sims.chainFullCap.rawProduced)}) + Rakit ${fmtInt(s.sims.chainFullCap.mfgEnergy)} E</div>
-          </div>
-          <div class="kpi">
-            <div class="kpi-label">Habis Semua ED (${fmtInt(s.energyDrinks)} E)</div>
-            <div class="kpi-val num gold">${fmtInt(s.sims.chainAllEd.mfgProduced)} ${esc(mfgItemName)}</div>
-            <div class="kpi-sub num">RAW ${fmtInt(s.sims.chainAllEd.rawEnergy)} E + Rakit ${fmtInt(s.sims.chainAllEd.mfgEnergy)} E</div>
-          </div>
-        </div>
-      </div>`
-        : '';
+    const st = s.storage;
+    const rawFillPct = Math.min(100, (st.rawProducedStock / Math.max(1, st.rawOutputCap)) * 100);
 
     return `
       <div class="card">
         <div class="card-hd">
-          <span class="card-title">Status Energi &amp; Lembur Hari Ini</span>
-          <span class="badge ${overCap ? 'warn' : 'ok'}">${overCap ? `Lembur · ${fmtPct(s.curMarginalEff)}` : 'Efisiensi 100%'}</span>
+          <span class="card-title">Energi Kerja Hari Ini</span>
+          <span class="badge ${overCap ? 'warn' : 'ok'}">${overCap ? `Sedang Lembur (${fmtPct(s.curMarginalEff, 0)})` : 'Hasil Normal 100%'}</span>
         </div>
         <div class="kpi-grid">
           <div class="kpi">
-            <div class="kpi-label">Kerja Hari Ini</div>
+            <div class="kpi-label">Sudah Dipakai</div>
             <div class="kpi-val num">${fmtInt(s.workEnergyToday)}</div>
-            <div class="kpi-sub num">Ambang ${fmtInt(s.threshold)} ${s.isPremium ? '(Prem)' : '(Std)'}</div>
+            <div class="kpi-sub">Batas ${fmtInt(s.threshold)}</div>
           </div>
           <div class="kpi">
             <div class="kpi-label">Sisa ke ${fmtInt(s.threshold)}</div>
             <div class="kpi-val num ${s.remainToThreshold > 0 ? 'pos' : 'warn-txt'}">${fmtInt(s.remainToThreshold)}</div>
-            <div class="kpi-sub num">~${fmtInt(shiftsNeededToCap)} shift (${fmtDur(shiftsNeededToCap * 600)})</div>
+            <div class="kpi-sub">~${fmtInt(shiftsNeededToCap)}× kerja</div>
           </div>
           <div class="kpi">
-            <div class="kpi-label">Stok ED (${esc(s.drinksSource)})</div>
+            <div class="kpi-label">Minuman Energi</div>
             <div class="kpi-val num sky">${fmtInt(s.energyDrinks)}</div>
-            <div class="kpi-sub num">Bar ${fmtInt(s.liveEnergy)}/${fmtInt(s.energyMax)}</div>
+            <div class="kpi-sub">Energi ${fmtInt(s.liveEnergy)}/${fmtInt(s.energyMax)}</div>
           </div>
         </div>
         <div class="bar-wrap">
           <div class="bar-track"><div class="bar-fill ${overCap ? 'over' : ''}" style="width:${pctCap.toFixed(1)}%"></div></div>
           <div class="bar-meta num">
-            <span>0</span>
-            <span>${fmtPct(s.workEnergyToday / s.threshold, 1)} dari ambang lembur</span>
-            <span>${fmtInt(s.threshold)}</span>
+            <span>Di bawah ${fmtInt(s.threshold)} hasil penuh 100%</span>
+            <span>${fmtPct(s.workEnergyToday / s.threshold, 0)}</span>
           </div>
         </div>
       </div>
 
       <div class="card">
         <div class="card-hd">
-          <span class="card-title">Pabrik Aktif (Otomatis Live)</span>
-          <span class="badge">Lv ${fmtInt(s.level)} · Eco ${fmtInt(s.economySkill)} · Edu ${fmtInt(s.education)}</span>
+          <span class="card-title">Pabrik Kamu</span>
+          <span class="badge ok">${esc(rawRate?.regionName || 'Lokasi')}${rawRate?.cityRank && rawRate.cityRank <= 3 ? ` · Juara #${rawRate.cityRank}` : ''}</span>
         </div>
         <div class="row">
-          <div class="field"><label for="sel-raw">Pabrik Bahan Baku (RAW)</label><select id="sel-raw">${rawOptions}</select></div>
-          <div class="field"><label for="sel-mfg">Pabrik Manufaktur (T1–T5)</label><select id="sel-mfg">${mfgOptions}</select></div>
+          <div class="field"><label for="sel-raw">Pabrik Bahan Mentah (Besi)</label><select id="sel-raw">${rawOptions}</select></div>
+          <div class="field"><label for="sel-mfg">Pabrik Senjata / Olahan</label><select id="sel-mfg">${mfgOptions}</select></div>
         </div>
         ${
           rawRate
-            ? `<div class="tiny" style="margin-top:7px;">
-                <strong>${esc(rawComp.name)}</strong> (${esc(rawRate.regionName)}, Mahkota ×${fmtDec(rawRate.crown, 2)}, Konvoi +${fmtPct(rawRate.convoyInd, 0)}, Pjk Prod ${fmtPct(rawRate.rawTaxRate, 1)}):<br>
-                Laju <strong class="num">${fmtDec(rawRate.u, 2)}</strong> / 10 E → <strong class="num pos">${fmtDec(rawRate.estNetPer1E, 3)} ${esc(rawItemName)} bersih / 1 ED</strong>
-                (M_skill ${fmtDec(rawRate.mSkill, 2)} × m_co ${fmtDec(rawRate.mCompany, 2)} × m_ind ${fmtDec(rawRate.mIndustry, 3)} × 0.9)
+            ? `<div class="tiny" style="margin-top:8px;">
+                1 Minuman Energi menghasilkan <strong class="pos num">${fmtDec(rawRate.estNetPer1E, 2)} ${esc(rawItemName)} bersih</strong>
+                (sudah dipotong pajak produksi ${fmtPct(rawRate.rawTaxRate, 1)}).
               </div>`
-            : `<div class="tiny" style="margin-top:7px;">Menunggu data pabrik dari /api/companies…</div>`
+            : `<div class="tiny" style="margin-top:8px;">Sedang memuat daftar pabrik kamu…</div>`
         }
       </div>
 
       <div class="card">
         <div class="card-hd">
-          <span class="card-title">Simulasi Hasil ${esc(rawItemName)} &amp; Lembur</span>
-          <span class="badge ok">Per Shift ${fmtInt(s.energyMax)} E</span>
+          <span class="card-title">Berapa ${esc(rawItemName)} yang Dihasilkan?</span>
         </div>
-        <div class="row" style="margin-bottom:6px;">
-          <div class="field" style="flex:0 0 110px;">
-            <label for="inp-ed-mode">Mode Input</label>
-            <select id="inp-ed-mode">
-              <option value="target" ${state.customEnergyMode === 'target' ? 'selected' : ''}>Target Harian</option>
-              <option value="add" ${state.customEnergyMode === 'add' ? 'selected' : ''}>Tambah ED/E</option>
-            </select>
-          </div>
+        <div class="row" style="margin-bottom:4px;">
           <div class="field">
-            <label for="inp-ed-val">${state.customEnergyMode === 'target' ? 'Total Energi Harian' : 'Tambahan Energi/ED'}</label>
+            <label for="inp-ed-val">Coba target total energi hari ini</label>
             <input id="inp-ed-val" type="number" min="0" step="500" value="${esc(state.customEnergyValue)}">
           </div>
-          <div class="field" style="flex:0 0 100px;">
-            <label for="inp-ed-stock">Stok ED (Edit)</label>
+          <div class="field" style="flex:0 0 135px;">
+            <label for="inp-ed-stock">Ubah stok Minuman Energi</label>
             <input id="inp-ed-stock" type="number" min="0" step="100" placeholder="${fmtInt(s.energyDrinks)}" value="${esc(state.overrides.energyDrinks)}">
           </div>
         </div>
-        <div class="chip-row" style="margin-bottom:8px;">
-          ${[12500, 15000, 17500, 20000, 25000, 30000]
+        <div class="chip-row" style="margin-bottom:9px;">
+          ${[12500, 15000, 17500, 20000, 25000]
             .map(
               (v) =>
-                `<button type="button" class="chip ${
-                  state.customEnergyMode === 'target' && state.customEnergyValue === v ? 'active' : ''
-                }" data-preset-energy="${v}">${fmtInt(v)}</button>`
+                `<button type="button" class="chip ${state.customEnergyValue === v ? 'active' : ''}" data-preset-energy="${v}">${fmtInt(v)}</button>`
             )
             .join('')}
         </div>
         <table>
           <thead>
-            <tr><th>Skenario</th><th class="r">Energi</th><th class="r">${esc(rawItemName)}</th><th class="r">Untung &amp; Margin*</th></tr>
+            <tr><th>Skenario Kerja</th><th class="r">${esc(rawItemName)}</th><th class="r">Perkiraan Untung</th></tr>
           </thead>
-          <tbody>${tableRowsHtml}</tbody>
+          <tbody>${tableRows}</tbody>
         </table>
-        <div class="tiny" style="margin-top:6px;">*Untung = Hasil jual bersih Global Market (${fmtGold(s.rawPriceGold)}, bea ekspor ${fmtPct(s.taxes.effectiveExportTaxRate, 1)}) − HPP ED (${fmtGold(state.edCostGold)}/ED). Mgn = Margin (% dari omzet bersih).</div>
       </div>
 
-      ${stopCallout}
-      ${chainHtml}
+      ${stopAdvice}
+
+      ${
+        rawRate && mfgRate
+          ? `<div class="card">
+              <div class="card-hd">
+                <span class="card-title">Kalau Besinya Diolah Sendiri Jadi ${esc(mfgItemName)}</span>
+                <span class="badge info">1 ${esc(mfgItemName)} = ${fmtInt(s.rawReq.unitsPerOutput)} ${esc(rawItemName)}</span>
+              </div>
+              <div class="kpi-grid cols-2">
+                <div class="kpi">
+                  <div class="kpi-label">Dari 12.500 energi penuh</div>
+                  <div class="kpi-val num gold">${fmtInt(s.sims.chainFullCap.mfgProduced)} ${esc(mfgItemName)}</div>
+                  <div class="kpi-sub">Bagi energi: ${fmtPct(s.econ.integrated.rawEnergyShareRatio, 0)} Besi · ${fmtPct(s.econ.integrated.mfgEnergyShareRatio, 0)} Rakit</div>
+                </div>
+                <div class="kpi">
+                  <div class="kpi-label">Habis semua ${fmtInt(s.energyDrinks)} minuman</div>
+                  <div class="kpi-val num gold">${fmtInt(s.sims.chainAllEd.mfgProduced)} ${esc(mfgItemName)}</div>
+                  <div class="kpi-sub">1× shift rakit = ${fmtInt(s.sims.mfgOneShift.netUnits)} unit</div>
+                </div>
+              </div>
+            </div>`
+          : ''
+      }
+
+      <details class="fold">
+        <summary>Cek Stok Gudang Pabrik &amp; Detail Bonus</summary>
+        ${
+          rawComp
+            ? `<div class="tiny" style="margin-bottom:7px;">
+                <strong>Gudang ${esc(rawComp.name)}:</strong> terisi <span class="num">${fmtInt(st.rawProducedStock)} / ${fmtInt(st.rawOutputCap)}</span> (${fmtDec(rawFillPct, 1)}%) — masih muat ~<strong class="num">${fmtInt(st.rawShiftsUntilFull)}× kerja penuh</strong>.
+              </div>`
+            : ''
+        }
+        ${
+          mfgComp
+            ? `<div class="tiny" style="margin-bottom:7px;">
+                <strong>Bahan di ${esc(mfgComp.name)}:</strong> <span class="num">${fmtInt(st.mfgRawStock)}</span> ${esc(rawItemName)} (cukup untuk rakit <strong class="gold num">${fmtInt(st.mfgCraftableNow)} ${esc(mfgItemName)}</strong> · 1 shift butuh ${fmtInt(st.mfgRawNeededPerShift)} bahan).
+              </div>`
+            : ''
+        }
+        <div class="tiny">
+          Bonus aktif: Mahkota Kota <strong>×${fmtDec(rawRate?.crown || 1, 2)}</strong> · Konvoi Bengkel <strong>+${fmtDec(s.convoy.mobileWorkshopPct, 0)}%</strong> · Konvoi Rumah Sakit <strong>+${fmtDec(s.convoy.fieldHospitalPct, 0)}%</strong>.
+        </div>
+      </details>
     `;
   }
 
+  // ---- TAB 2: UNTUNG & HARGA JUAL ----
   function renderProfitTab(s) {
     const rawItemName = Core.itemDisplayName(s.rawItemType, 'T1');
     const mfgItemName = Core.itemDisplayName(s.mfgItemType, s.mfgTier);
     const ec = s.econ;
     const tx = s.taxes;
 
-    const rawDepthHtml = s.rawBook.depth.length
-      ? s.rawBook.depth.slice(0, 3).map((d) => `<span class="badge num">${fmtGold(d.priceGold)} (${fmtInt(d.volume)})</span>`).join(' ')
-      : '<span class="tiny">Order book kosong / belum sync</span>';
-    const mfgDepthHtml = s.mfgBook.depth.length
-      ? s.mfgBook.depth.slice(0, 3).map((d) => `<span class="badge num">${fmtGold(d.priceGold)} (${fmtInt(d.volume)})</span>`).join(' ')
-      : '<span class="tiny">Order book kosong / belum sync</span>';
+    const diff12500 = ec.integrated.deltaVsRawPer1E * s.threshold;
+    const headline =
+      ec.bestPrimary === 'INTEGRATED'
+        ? `<strong>🏆 Paling Untung: Olah ${esc(rawItemName)} jadi ${esc(mfgItemName)} sendiri!</strong><br>
+           Lebih untung <strong class="num">${fmtSignedEmas(diff12500, 1)}</strong> per ${fmtInt(s.threshold)} energi dibanding jual ${esc(rawItemName)} mentah.`
+        : `<strong>🏆 Paling Untung: Jual ${esc(rawItemName)} langsung di Pasar Global!</strong><br>
+           Saat ini jual langsung lebih tinggi hasilnya daripada diolah jadi ${esc(mfgItemName)}.`;
 
     const myListings = state.globalMarketMine.filter(
       (o) => !o.cancelledAt && !o.expiredAt && !o.expired && Core.toNum(o.remaining ?? o.quantity, 0) > 0
     );
-    const myListHtml = myListings.length
-      ? `<div class="sep"></div>
-         <div class="tiny" style="margin-bottom:4px;"><strong>Radar Listing Aktifmu di Global Market:</strong></div>
-         <div style="display:flex;flex-direction:column;gap:4px;">
-           ${myListings
-             .map((o) => {
-               const qty = Core.toNum(o.remaining ?? o.quantity, 0);
-               const price = Core.centiToGold(o.pricePerUnit, 0);
-               const key = o.slotKey || `${String(o.itemType || '').toUpperCase()}:${String(o.tier || 'T1').toUpperCase()}`;
-               const best = state.globalBook[key]?.bestAsk || 0;
-               const undercutDiff = best > 0 ? price - best : 0;
-               const hppRef = key === s.rawSlotKey ? ec.raw.hppPerUnit : key === s.mfgSlotKey ? ec.integrated.hppPerUnit : 0;
-               const netProceeds = Core.calcGlobalSellProceeds(qty, price, tx.effectiveExportTaxRate).netGold;
-               const estProfit = hppRef > 0 ? netProceeds - hppRef * qty : 0;
-               const estMargin = hppRef > 0 ? Core.calcMarginPct(estProfit, netProceeds) : 0;
-               const statusBadge =
-                 best <= 0
-                   ? '<span class="badge">Menunggu pasar</span>'
-                   : undercutDiff <= 0.0001
-                   ? '<span class="badge ok">Termurah ✓</span>'
-                   : `<span class="badge warn">Kalah +${fmtGold(undercutDiff)} vs ${fmtGold(best)}</span>`;
-               return `<div class="toggle-line">
-                 <div class="num">
-                   <strong>${esc(Core.itemDisplayName(o.itemType, o.tier))} ×${fmtInt(qty)}</strong> @ <span class="gold">${fmtGold(price)}</span>
-                   ${hppRef > 0 ? `<div class="tiny">Est. Untung <strong class="${estProfit >= 0 ? 'pos' : 'neg'}">${fmtSignedGold(estProfit, 1)}</strong> · Margin <strong>${fmtDec(estMargin, 1)}%</strong></div>` : ''}
-                 </div>
-                 ${statusBadge}
-               </div>`;
-             })
-             .join('')}
-         </div>`
-      : '';
 
-    const fxRate = state.localAndFx.bestLocalPerGold;
-    const channelRows = [
-      { name: `Global Market (${fmtGold(s.rawPriceGold)})`, netUnit: ec.raw.netSellPrice, profit1E: ec.raw.profitPer1E, margin: ec.raw.marginPct },
-      { name: `Bank Dunia Buyback (sisa ${fmtGold(state.bankBuyback.remainingBudgetGold, 0)})`, netUnit: ec.raw.buybackPrice, profit1E: ec.raw.buybackProfitPer1E, margin: ec.raw.buybackMarginPct }
-    ];
-    if (ec.raw.localGoldEq > 0) {
-      channelRows.push({
-        name: `Pasar Lokal ${esc(tx.currencyCode)} → Valas (${fmtDec(fxRate, 2)}/g)`,
-        netUnit: ec.raw.localGoldEq,
-        profit1E: ec.raw.localProfitPer1E,
-        margin: ec.raw.localMarginPct
-      });
-    }
-    const bestChanNet = Math.max(...channelRows.map((c) => c.netUnit));
+    const uRaw = s.rawUpgrade;
 
     return `
+      <div class="callout ok">${headline}</div>
+
       <div class="card">
         <div class="card-hd">
-          <span class="card-title">Pajak Negara &amp; Parameter Pasar Live</span>
+          <span class="card-title">Harga Pasar Global &amp; Pajak Negara Sekarang</span>
           <span class="badge ${tx.sellerIsWto ? 'ok' : ''}">${esc(tx.stateName)}${tx.sellerIsWto ? ' · WTO' : ''}</span>
         </div>
-        <div class="kpi-grid cols-4" style="margin-bottom:8px;">
-          <div class="kpi"><div class="kpi-label">Pjk Prod</div><div class="kpi-val num">${fmtPct(tx.prodTaxRate, 1)}</div></div>
-          <div class="kpi"><div class="kpi-label">Bea Ekspor</div><div class="kpi-val num">${fmtPct(tx.effectiveExportTaxRate, 1)}</div></div>
-          <div class="kpi"><div class="kpi-label">Bea Impor</div><div class="kpi-val num">${fmtPct(tx.effectiveImportTaxRate, 1)}</div></div>
-          <div class="kpi"><div class="kpi-label">Pjk Lokal</div><div class="kpi-val num">${fmtPct(tx.incomeTaxRate, 1)}</div></div>
+        <div class="kpi-grid cols-2" style="margin-bottom:8px;">
+          <div class="kpi">
+            <div class="kpi-label">Termurah ${esc(rawItemName)}</div>
+            <div class="kpi-val num gold">${fmtEmas(s.rawPriceGold)}</div>
+            <div class="kpi-sub">Rata-rata 24 jam: ${fmtEmas(s.rawBook.avg24h, 3)}</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">Termurah ${esc(mfgItemName)}</div>
+            <div class="kpi-val num gold">${fmtEmas(s.mfgPriceGold)}</div>
+            <div class="kpi-sub">Rata-rata 24 jam: ${fmtEmas(s.mfgBook.avg24h, 2)}</div>
+          </div>
         </div>
-
+        <div class="tiny" style="margin-bottom:8px;">
+          Pajak negara saat ini: Produksi <strong>${fmtPct(tx.prodTaxRate, 1)}</strong> · Ekspor Pasar Global <strong>${fmtPct(tx.effectiveExportTaxRate, 1)}</strong> · Impor <strong>${fmtPct(tx.effectiveImportTaxRate, 1)}</strong>
+        </div>
         <div class="row" style="margin-bottom:7px;">
-          <div class="field" style="flex:0 0 92px;"><label for="inp-ed-cost">HPP ED (g)</label><input id="inp-ed-cost" type="number" min="0" step="0.01" value="${esc(state.edCostGold)}"></div>
-          <div class="field" style="flex:0 0 100px;">
-            <label for="sel-target-mode">Basis Target</label>
-            <select id="sel-target-mode">
-              <option value="margin" ${state.targetMode === 'margin' ? 'selected' : ''}>Margin (%)</option>
-              <option value="roi" ${state.targetMode === 'roi' ? 'selected' : ''}>ROI/Markup (%)</option>
-            </select>
-          </div>
-          <div class="field" style="flex:0 0 72px;"><label for="inp-margin">Target %</label><input id="inp-margin" type="number" min="0" max="950" step="5" value="${esc(state.targetPct)}"></div>
           <div class="field">
-            <label for="sel-eff-mode">Efisiensi</label>
-            <select id="sel-eff-mode">
-              <option value="normal" ${state.profitEffMode === 'normal' ? 'selected' : ''}>100%</option>
-              <option value="current" ${state.profitEffMode === 'current' ? 'selected' : ''}>Kini ${fmtPct(s.curMarginalEff, 0)}</option>
-            </select>
+            <label for="inp-ed-cost">Modal 1 Minuman Energi (Emas)</label>
+            <input id="inp-ed-cost" type="number" min="0" step="0.01" value="${esc(state.edCostGold)}">
+          </div>
+          <div class="field">
+            <label for="inp-margin">Target Margin Untung (%)</label>
+            <input id="inp-margin" type="number" min="0" max="90" step="5" value="${esc(state.targetPct)}">
           </div>
         </div>
-
         <label class="toggle-line" style="cursor:pointer;">
-          <span>Pembeli sesama anggota <strong>WTO</strong> (Bea Ekspor &amp; Impor = 0%)</span>
+          <span>Pembeli sesama anggota <strong>WTO</strong> (bebas pajak ekspor 0%)</span>
           <input id="chk-wto-buyer" type="checkbox" ${state.assumeWtoBuyer ? 'checked' : ''}>
         </label>
-
-        <div class="sep"></div>
-        <div class="tiny"><strong>Global Market — ${esc(rawItemName)}</strong> (Avg 24j: <span class="num">${fmtGold(s.rawBook.avg24h, 4)}</span> · Buyback Bank: <span class="num">${fmtGold(s.rawBuyback.pricePerUnitGold, 4)}</span>)</div>
-        <div class="chip-row" style="margin-bottom:6px;">${rawDepthHtml}</div>
-        <div class="tiny"><strong>Global Market — ${esc(mfgItemName)}</strong> (Avg 24j: <span class="num">${fmtGold(s.mfgBook.avg24h, 3)}</span>)</div>
-        <div class="chip-row">${mfgDepthHtml}</div>
-        ${myListHtml}
-      </div>
-
-      <div class="callout ok">
-        <strong>Strategi Paling Cuan Saat Ini:</strong> ${esc(ec.bestStrategyLabel)}
-        ${
-          s.rawRate && s.mfgRate
-            ? `<div class="tiny" style="color:#d1fae5;margin-top:2px;">Selisih Mandiri ${esc(mfgItemName)} vs Jual ${esc(rawItemName)}: <strong class="num">${fmtSignedGold(ec.integrated.deltaVsRawPer1E, 4)}/ED</strong> (${fmtSignedGold(ec.integrated.deltaVsRawPer1E * s.threshold, 1)} per ${fmtInt(s.threshold)} E).</div>`
-            : ''
-        }
       </div>
 
       <div class="card">
         <div class="card-hd">
-          <span class="card-title">Untung Gold, Margin &amp; ROI (HPP Energy Drink)</span>
-          <span class="badge">Eff ${fmtPct(ec.effFactor, 0)}</span>
+          <span class="card-title">Pilihan 1: Jual ${esc(rawItemName)} Langsung</span>
+          <span class="badge ${ec.raw.profitPer1E >= 0 ? 'ok' : 'bad'} num">Margin ${fmtDec(ec.raw.marginPct, 1)}%</span>
         </div>
-        <div style="display:flex;flex-direction:column;gap:7px;">
-          <div class="strat-box ${ec.bestStrategy === 'RAW_DIRECT' ? 'best' : ''}">
-            <div class="card-hd" style="margin-bottom:5px;">
-              <strong>1. Jual ${esc(rawItemName)} @ ${fmtGold(s.rawPriceGold)}</strong>
-              <span class="badge ${ec.raw.profitPer1E >= 0 ? 'ok' : 'bad'} num">Margin ${fmtDec(ec.raw.marginPct, 1)}% · ROI ${fmtSignedPctVal(ec.raw.roiPct, 1)}</span>
-            </div>
-            <div class="kpi-grid cols-4">
-              <div class="kpi"><div class="kpi-label">HPP / Unit</div><div class="kpi-val num">${fmtGold(ec.raw.hppPerUnit, 4)}</div></div>
-              <div class="kpi"><div class="kpi-label">Untung / ED</div><div class="kpi-val num ${ec.raw.profitPer1E >= 0 ? 'pos' : 'neg'}">${fmtSignedGold(ec.raw.profitPer1E, 4)}</div></div>
-              <div class="kpi"><div class="kpi-label">Untung / 100</div><div class="kpi-val num ${ec.raw.profitPer100 >= 0 ? 'pos' : 'neg'}">${fmtSignedGold(ec.raw.profitPer100, 2)}</div></div>
-              <div class="kpi"><div class="kpi-label">Untung / ${fmtInt(s.threshold)}</div><div class="kpi-val num ${ec.raw.profitPer1E >= 0 ? 'pos' : 'neg'}">${fmtSignedGold(ec.raw.profitPer1E * s.threshold, 1)}</div></div>
-            </div>
+        <div class="kpi-grid">
+          <div class="kpi">
+            <div class="kpi-label">Modal / Unit</div>
+            <div class="kpi-val num">${fmtDec(ec.raw.hppPerUnit, 3)}</div>
+            <div class="kpi-sub">Emas (Minuman Energi)</div>
           </div>
-
-          <div class="strat-box ${ec.bestStrategy === 'INTEGRATED' ? 'best' : ''}">
-            <div class="card-hd" style="margin-bottom:5px;">
-              <strong>2. Mandiri: ${esc(rawItemName)} → ${esc(mfgItemName)} @ ${fmtGold(s.mfgPriceGold)}</strong>
-              <span class="badge ${ec.integrated.profitPer1E >= 0 ? 'ok' : 'bad'} num">Margin ${fmtDec(ec.integrated.marginPct, 1)}% · ROI ${fmtSignedPctVal(ec.integrated.roiPct, 1)}</span>
-            </div>
-            <div class="kpi-grid cols-4">
-              <div class="kpi"><div class="kpi-label">HPP ED / Unit</div><div class="kpi-val num">${fmtGold(ec.integrated.hppPerUnit, 3)}</div><div class="kpi-sub num">${fmtDec(ec.integrated.totalEnergyPerMfg, 2)} E</div></div>
-              <div class="kpi"><div class="kpi-label">Untung / Unit</div><div class="kpi-val num ${ec.integrated.profitPerUnit >= 0 ? 'pos' : 'neg'}">${fmtSignedGold(ec.integrated.profitPerUnit, 3)}</div></div>
-              <div class="kpi"><div class="kpi-label">Untung / ED</div><div class="kpi-val num ${ec.integrated.profitPer1E >= 0 ? 'pos' : 'neg'}">${fmtSignedGold(ec.integrated.profitPer1E, 4)}</div></div>
-              <div class="kpi"><div class="kpi-label">Untung / ${fmtInt(s.threshold)}</div><div class="kpi-val num ${ec.integrated.profitPer1E >= 0 ? 'pos' : 'neg'}">${fmtSignedGold(ec.integrated.profitPer1E * s.threshold, 1)}</div></div>
-            </div>
+          <div class="kpi">
+            <div class="kpi-label">Untung / ${fmtInt(s.threshold)} E</div>
+            <div class="kpi-val num ${ec.raw.profitPer1E >= 0 ? 'pos' : 'neg'}">${fmtSignedEmas(ec.raw.profitPer1E * s.threshold, 0)}</div>
+            <div class="kpi-sub">Balik modal ${fmtSignedPctVal(ec.raw.roiPct, 0)}</div>
           </div>
-
-          <div class="strat-box ${ec.bestStrategy === 'MARKET_CRAFT' ? 'best' : ''}">
-            <div class="card-hd" style="margin-bottom:5px;">
-              <strong>3. Beli ${esc(rawItemName)} Market → Rakit ${esc(mfgItemName)}</strong>
-              <span class="badge ${ec.marketCraft.profitPer1E >= 0 ? 'ok' : 'bad'} num">Margin ${fmtDec(ec.marketCraft.marginPct, 1)}% · ROI ${fmtSignedPctVal(ec.marketCraft.roiPct, 1)}</span>
-            </div>
-            <div class="kpi-grid cols-4">
-              <div class="kpi"><div class="kpi-label">Modal Total</div><div class="kpi-val num">${fmtGold(ec.marketCraft.hppPerUnit, 3)}</div><div class="kpi-sub num">Bhn ${fmtGold(ec.marketCraft.marketRawBuyCost, 2)}</div></div>
-              <div class="kpi"><div class="kpi-label">Untung / Unit</div><div class="kpi-val num ${ec.marketCraft.profitPerUnit >= 0 ? 'pos' : 'neg'}">${fmtSignedGold(ec.marketCraft.profitPerUnit, 3)}</div></div>
-              <div class="kpi"><div class="kpi-label">Untung / ED</div><div class="kpi-val num ${ec.marketCraft.profitPer1E >= 0 ? 'pos' : 'neg'}">${fmtSignedGold(ec.marketCraft.profitPer1E, 4)}</div></div>
-              <div class="kpi"><div class="kpi-label">Untung / Shift</div><div class="kpi-val num ${ec.marketCraft.profitPer1E >= 0 ? 'pos' : 'neg'}">${fmtSignedGold(ec.marketCraft.profitPer1E * s.energyMax, 1)}</div></div>
-            </div>
+          <div class="kpi">
+            <div class="kpi-label">Saran Harga Jual</div>
+            <div class="kpi-val num gold">${fmtEmas(ec.raw.rec.recommended)}</div>
+            <div class="kpi-sub">Minimal impas ${fmtEmas(ec.raw.rec.breakEven)}</div>
           </div>
         </div>
-        <div class="tiny" style="margin-top:6px;"><strong>Margin</strong> = Untung ÷ Harga Jual Bersih · <strong>ROI</strong> = Untung ÷ Modal (HPP Energy Drink).</div>
+        <div class="tiny" style="margin-top:7px;">${esc(ec.raw.rec.strategyNote)}</div>
       </div>
 
       <div class="card">
         <div class="card-hd">
-          <span class="card-title">Rekomendasi Harga Jual Global Market</span>
-          <span class="badge warn">Target ${state.targetMode === 'margin' ? 'Margin' : 'ROI'} ${fmtInt(state.targetPct)}%</span>
+          <span class="card-title">Pilihan 2: Olah Besi → Jual ${esc(mfgItemName)}</span>
+          <span class="badge ${ec.integrated.profitPer1E >= 0 ? 'ok' : 'bad'} num">Margin ${fmtDec(ec.integrated.marginPct, 1)}%</span>
         </div>
-        <table>
-          <thead>
-            <tr><th>Produk</th><th class="r">Impas</th><th class="r">Target</th><th class="r">Rekomendasi</th></tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td><strong>${esc(rawItemName)}</strong><div class="tiny">Pasar ${fmtGold(s.rawPriceGold)}</div></td>
-              <td class="r num">${fmtGold(ec.raw.rec.breakEven)}</td>
-              <td class="r num">${fmtGold(ec.raw.rec.targetPrice)}</td>
-              <td class="r num"><strong class="gold">${fmtGold(ec.raw.rec.recommended)}</strong><div class="tiny pos">Mgn ${fmtDec(ec.raw.rec.recMarginPct, 1)}%</div></td>
-            </tr>
-            <tr>
-              <td><strong>${esc(mfgItemName)}</strong><div class="tiny">Pasar ${fmtGold(s.mfgPriceGold)}</div></td>
-              <td class="r num">${fmtGold(ec.integrated.rec.breakEven)}</td>
-              <td class="r num">${fmtGold(ec.integrated.rec.targetPrice)}</td>
-              <td class="r num"><strong class="gold">${fmtGold(ec.integrated.rec.recommended)}</strong><div class="tiny pos">Mgn ${fmtDec(ec.integrated.rec.recMarginPct, 1)}%</div></td>
-            </tr>
-          </tbody>
-        </table>
-        <div class="tiny" style="margin-top:7px;">
-          • <strong>${esc(rawItemName)}:</strong> ${esc(ec.raw.rec.strategyNote)}<br>
-          • <strong>${esc(mfgItemName)}:</strong> ${esc(ec.integrated.rec.strategyNote)}
+        <div class="kpi-grid">
+          <div class="kpi">
+            <div class="kpi-label">Modal / ${esc(mfgItemName)}</div>
+            <div class="kpi-val num">${fmtDec(ec.integrated.hppPerUnit, 2)}</div>
+            <div class="kpi-sub">Pakai ${fmtDec(ec.integrated.totalEnergyPerMfg, 2)} minuman</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">Untung / ${fmtInt(s.threshold)} E</div>
+            <div class="kpi-val num ${ec.integrated.profitPer1E >= 0 ? 'pos' : 'neg'}">${fmtSignedEmas(ec.integrated.profitPer1E * s.threshold, 0)}</div>
+            <div class="kpi-sub">${fmtSignedEmas(ec.integrated.profitPerUnit, 2)} / unit</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">Saran Harga Jual</div>
+            <div class="kpi-val num gold">${fmtEmas(ec.integrated.rec.recommended)}</div>
+            <div class="kpi-sub">Minimal impas ${fmtEmas(ec.integrated.rec.breakEven)}</div>
+          </div>
         </div>
+        <div class="tiny" style="margin-top:7px;">${esc(ec.integrated.rec.strategyNote)}</div>
       </div>
 
-      <div class="card">
-        <div class="card-hd">
-          <span class="card-title">Perbandingan Kanal Jual ${esc(rawItemName)}</span>
-          <span class="badge info">Net Gold Eq</span>
+      <details class="fold">
+        <summary>Lihat Opsi Lain (Beli Besi di Pasar, Jualan Aktifmu &amp; Bank Dunia)</summary>
+        <div class="strat-box" style="margin-bottom:8px;">
+          <strong>Beli ${esc(rawItemName)} di Pasar (${fmtEmas(s.rawPriceGold)}) → Rakit jadi ${esc(mfgItemName)}</strong>
+          <div class="tiny num" style="margin-top:3px;">
+            Total modal bahan + minuman: <strong>${fmtEmas(ec.marketCraft.hppPerUnit, 3)}</strong> / unit ·
+            Untung bersih: <strong class="${ec.marketCraft.profitPerUnit >= 0 ? 'pos' : 'neg'}">${fmtSignedEmas(ec.marketCraft.profitPerUnit, 3)} / unit</strong> (Margin ${fmtDec(ec.marketCraft.marginPct, 1)}%, atau <strong class="pos">${fmtSignedEmas(ec.marketCraft.profitPer1E * s.energyMax, 1)}</strong> per 1× kerja penuh).
+          </div>
         </div>
-        <table>
-          <thead>
-            <tr><th>Kanal</th><th class="r">Net / Unit</th><th class="r">Untung / ED</th><th class="r">Margin</th></tr>
-          </thead>
-          <tbody>
-            ${channelRows
-              .map(
-                (ch) => `<tr>
-                  <td>${ch.netUnit === bestChanNet && bestChanNet > 0 ? '🏆 ' : ''}${ch.name}</td>
-                  <td class="r num">${fmtGold(ch.netUnit, 4)}</td>
-                  <td class="r num ${ch.profit1E >= 0 ? 'pos' : 'neg'}">${fmtSignedGold(ch.profit1E, 4)}</td>
-                  <td class="r num">${fmtDec(ch.margin, 1)}%</td>
-                </tr>`
-              )
-              .join('')}
-          </tbody>
-        </table>
-      </div>
-    `;
-  }
 
-  function renderFactoryOpsTab(s) {
-    const rawComp = s.rawCompany;
-    const mfgComp = s.mfgCompany;
-    const st = s.storage;
-    const rawItemName = Core.itemDisplayName(s.rawItemType, 'T1');
-    const mfgItemName = Core.itemDisplayName(s.mfgItemType, s.mfgTier);
-    const rawFillPct = Math.min(100, (st.rawProducedStock / Math.max(1, st.rawOutputCap)) * 100);
-    const mfgRawFillPct = Math.min(100, (st.mfgRawStock / Math.max(1, st.mfgRawCap)) * 100);
-    const uRaw = s.upgrades.raw;
-    const uMfg = s.upgrades.mfg;
-    const convoyExpireSec = s.convoy.earliestExpireAt
-      ? Math.max(0, Math.floor((Date.parse(s.convoy.earliestExpireAt) - Date.now()) / 1000))
-      : null;
-
-    return `
-      <div class="card">
-        <div class="card-hd">
-          <span class="card-title">Monitor Gudang &amp; Anti-Macet Pabrik</span>
-          <span class="badge ${st.mfgCraftableNow < s.sims.mfgOneShift.netUnits ? 'warn' : 'ok'}">Live Stok</span>
+        <div class="tiny" style="margin-bottom:8px;">
+          <strong>Harga Beli Bank Dunia (${esc(rawItemName)}):</strong> ${fmtEmas(ec.raw.buybackPrice, 4)}/unit (sisa anggaran Bank Dunia hari ini: ${fmtEmas(state.bankBuyback.remainingBudgetGold, 0)}).
+          ${
+            ec.raw.localGoldEq > 0
+              ? `<br><strong>Pasar Lokal (${esc(tx.currencyCode)} → Valas):</strong> setara ${fmtEmas(ec.raw.localGoldEq, 4)} bersih/unit.`
+              : ''
+          }
         </div>
+
         ${
-          rawComp
-            ? `<div style="margin-bottom:9px;">
-                <div class="row" style="justify-content:space-between;">
-                  <strong>${esc(rawComp.name)} (Lv ${Core.toNum(rawComp.level, 1)})</strong>
-                  <span class="num tiny">${fmtInt(st.rawProducedStock)} / ${fmtInt(st.rawOutputCap)} (${fmtDec(rawFillPct, 1)}%)</span>
-                </div>
-                <div class="bar-wrap">
-                  <div class="bar-track"><div class="bar-fill ${rawFillPct > 85 ? 'over' : ''}" style="width:${rawFillPct.toFixed(1)}%"></div></div>
-                  <div class="bar-meta num">
-                    <span>Sisa ruang: ${fmtInt(st.rawSpaceLeft)} ${esc(rawItemName)}</span>
-                    <span>Muat ~${fmtInt(st.rawShiftsUntilFull)} shift (${fmtInt(st.rawShiftsUntilFull * s.energyMax)} E)</span>
-                  </div>
-                </div>
-              </div>`
+          myListings.length
+            ? `<div class="tiny" style="margin-bottom:4px;"><strong>Barang yang Sedang Kamu Jual di Pasar Global:</strong></div>
+               <div style="display:flex;flex-direction:column;gap:5px;margin-bottom:8px;">
+                 ${myListings
+                   .map((o) => {
+                     const qty = Core.toNum(o.remaining ?? o.quantity, 0);
+                     const price = Core.centiToGold(o.pricePerUnit, 0);
+                     const key = o.slotKey || `${String(o.itemType || '').toUpperCase()}:${String(o.tier || 'T1').toUpperCase()}`;
+                     const best = state.globalBook[key]?.bestAsk || 0;
+                     const diff = best > 0 ? price - best : 0;
+                     const hppRef = key === s.rawSlotKey ? ec.raw.hppPerUnit : key === s.mfgSlotKey ? ec.integrated.hppPerUnit : 0;
+                     const net = Core.calcGlobalSellProceeds(qty, price, tx.effectiveExportTaxRate).netGold;
+                     const prof = hppRef > 0 ? net - hppRef * qty : 0;
+                     const mgn = hppRef > 0 ? Core.calcMarginPct(prof, net) : 0;
+                     return `<div class="toggle-line">
+                       <div class="num">
+                         <strong>${esc(Core.itemDisplayName(o.itemType, o.tier))} ×${fmtInt(qty)}</strong> @ <span class="gold">${fmtEmas(price)}</span>
+                         ${hppRef > 0 ? `<div class="tiny">Jika laku: untung <strong class="pos">${fmtSignedEmas(prof, 1)}</strong> (Margin ${fmtDec(mgn, 1)}%)</div>` : ''}
+                       </div>
+                       ${diff <= 0.0001 ? '<span class="badge ok">Termurah ✓</span>' : `<span class="badge warn">Lebih mahal +${fmtDec(diff, 2)}</span>`}
+                     </div>`;
+                   })
+                   .join('')}
+               </div>`
             : ''
         }
-        ${
-          mfgComp
-            ? `<div>
-                <div class="row" style="justify-content:space-between;">
-                  <strong>${esc(mfgComp.name)} (Lv ${Core.toNum(mfgComp.level, 1)})</strong>
-                  <span class="num tiny">Bahan: ${fmtInt(st.mfgRawStock)} / ${fmtInt(st.mfgRawCap)} (${fmtDec(mfgRawFillPct, 1)}%)</span>
-                </div>
-                <div class="bar-wrap">
-                  <div class="bar-track"><div class="bar-fill ${st.mfgCraftableNow < s.sims.mfgOneShift.netUnits ? 'over' : ''}" style="width:${Math.max(2, mfgRawFillPct).toFixed(1)}%"></div></div>
-                  <div class="bar-meta num">
-                    <span>Cukup untuk <strong class="gold">${fmtInt(st.mfgCraftableNow)}</strong> ${esc(mfgItemName)} (~${fmtInt(st.mfgEnergyForStock)} E)</span>
-                    <span>1 shift butuh ${fmtInt(st.mfgRawNeededPerShift)} bahan</span>
-                  </div>
-                </div>
-                <div class="tiny" style="margin-top:5px;">
-                  Kebutuhan transfer bahan untuk kerja di ${esc(mfgComp.name)}:
-                  <span class="badge num">5 shift = ${fmtInt(st.mfgRawNeededPerShift * 5)}</span>
-                  <span class="badge num">10 shift = ${fmtInt(st.mfgRawNeededPerShift * 10)}</span>
-                </div>
-              </div>`
-            : ''
-        }
-      </div>
 
-      <div class="card">
-        <div class="card-hd">
-          <span class="card-title">Kalkulator Balik Modal (ROI) Upgrade Pabrik</span>
-          <span class="badge info">Basis ${fmtInt(s.threshold)} E/hari</span>
-        </div>
-        <div class="row" style="margin-bottom:6px;">
-          <div class="field"><label for="inp-up-raw-g">Upgrade RAW (Gold)</label><input id="inp-up-raw-g" type="number" min="0" value="${esc(state.upgradeRawGold)}"></div>
-          <div class="field"><label for="inp-up-raw-b">Bakar Besi RAW</label><input id="inp-up-raw-b" type="number" min="0" value="${esc(state.upgradeRawBurn)}"></div>
-        </div>
         ${
           uRaw
-            ? `<div class="strat-box" style="margin-bottom:8px;">
-                <div class="card-hd" style="margin-bottom:4px;">
-                  <strong>${esc(rawComp?.name || 'Pabrik RAW')} Lv ${s.rawRate.compLevel} → ${s.rawRate.compLevel + 1}</strong>
-                  <span class="badge warn num">Balik modal ${Number.isFinite(uRaw.paybackDays) ? `${fmtDec(uRaw.paybackDays, 1)} hari` : '—'}</span>
-                </div>
-                <div class="tiny num">
-                  Total biaya: <strong>${fmtGold(uRaw.totalUpgradeCostGold, 1)}</strong> ·
-                  Tambahan output: <strong class="pos">+${fmtInt(uRaw.extraUnitsPerDay)} ${esc(rawItemName)}/hari</strong> (+${fmtGold(uRaw.extraGoldPerDay, 2)}/hari).
-                </div>
-              </div>`
+            ? `<div class="sep"></div>
+               <div class="tiny" style="margin-bottom:5px;"><strong>Hitung Balik Modal Upgrade ${esc(s.rawCompany?.name || 'Pabrik Besi')} (+1 Level):</strong></div>
+               <div class="row" style="margin-bottom:6px;">
+                 <div class="field"><label for="inp-up-raw-g">Biaya Emas</label><input id="inp-up-raw-g" type="number" min="0" value="${esc(state.upgradeRawGold)}"></div>
+                 <div class="field"><label for="inp-up-raw-b">Bakar Besi</label><input id="inp-up-raw-b" type="number" min="0" value="${esc(state.upgradeRawBurn)}"></div>
+               </div>
+               <div class="tiny num">
+                 Tambahan hasil: <strong class="pos">+${fmtInt(uRaw.extraUnitsPerDay)} ${esc(rawItemName)}/hari</strong> → balik modal dalam <strong>${Number.isFinite(uRaw.paybackDays) ? `${fmtDec(uRaw.paybackDays, 1)} hari` : '—'}</strong>.
+                 <br>Dampak latihan stat (per ${fmtInt(s.threshold)} energi): +1 Ekonomi = <strong>+${fmtDec(uRaw.gainPlus1EcoUnits, 0)}</strong> · +1 Pendidikan = <strong>+${fmtDec(uRaw.gainPlus1EduUnits, 0)}</strong> besi/hari.
+               </div>`
             : ''
         }
-
-        <div class="row" style="margin-bottom:6px;">
-          <div class="field"><label for="inp-up-mfg-g">Upgrade MFG (Gold)</label><input id="inp-up-mfg-g" type="number" min="0" value="${esc(state.upgradeMfgGold)}"></div>
-          <div class="field"><label for="inp-up-mfg-b">Bakar Besi MFG</label><input id="inp-up-mfg-b" type="number" min="0" value="${esc(state.upgradeMfgBurn)}"></div>
-        </div>
-        ${
-          uMfg
-            ? `<div class="strat-box">
-                <div class="card-hd" style="margin-bottom:4px;">
-                  <strong>${esc(mfgComp?.name || 'Pabrik MFG')} Lv ${s.mfgRate.compLevel} → ${s.mfgRate.compLevel + 1}</strong>
-                  <span class="badge info num">Balik modal ${Number.isFinite(uMfg.paybackDays) ? `${fmtDec(uMfg.paybackDays, 1)} hari` : '—'}</span>
-                </div>
-                <div class="tiny num">
-                  Total biaya: <strong>${fmtGold(uMfg.totalUpgradeCostGold, 1)}</strong> ·
-                  Tambahan rakitan (+2% base): <strong class="pos">+${fmtInt(uMfg.extraUnitsPerDay)} ${esc(mfgItemName)}/hari</strong>.
-                </div>
-              </div>`
-            : ''
-        }
-      </div>
-
-      ${
-        uRaw
-          ? `<div class="card">
-              <div class="card-hd">
-                <span class="card-title">Prioritas Latihan Stat (Dampak per ${fmtInt(s.threshold)} E)</span>
-                <span class="badge ok">Auto-Hitung</span>
-              </div>
-              <div class="kpi-grid">
-                <div class="kpi"><div class="kpi-label">+1 Economy</div><div class="kpi-val num pos">+${fmtDec(uRaw.gainPlus1EcoUnits, 1)}</div><div class="kpi-sub">${esc(rawItemName)} / hari</div></div>
-                <div class="kpi"><div class="kpi-label">+1 Education</div><div class="kpi-val num sky">+${fmtDec(uRaw.gainPlus1EduUnits, 1)}</div><div class="kpi-sub">${esc(rawItemName)} / hari</div></div>
-                <div class="kpi"><div class="kpi-label">+1 Level</div><div class="kpi-val num gold">+${fmtDec(uRaw.gainPlus1LvUnits, 1)}</div><div class="kpi-sub">${esc(rawItemName)} / hari</div></div>
-              </div>
-              <div class="tiny" style="margin-top:6px;">
-                Konvoi aktif: <strong>${s.convoy.activeCount} struktur</strong> (Bengkel +${fmtDec(s.convoy.mobileWorkshopPct, 0)}% · RS +${fmtDec(s.convoy.fieldHospitalPct, 0)}% · Akademi -${fmtDec(s.convoy.fieldAcademyPct, 0)}% · KD +${fmtDec(s.convoy.forwardCommandPct, 0)}%)
-                ${convoyExpireSec !== null ? ` · Habis paling cepat: <strong class="${convoyExpireSec < 86400 ? 'neg' : 'gold'}">${fmtDur(convoyExpireSec)}</strong>` : ''}
-              </div>
-            </div>`
-          : ''
-      }
+      </details>
     `;
   }
 
+  // ---- TAB 3: SERANGAN ----
   function renderCombatTab(s) {
     const c = s.combat;
-    const regionName = s.combatRegion?.name || 'Wilayah Saat Ini';
+    const regionName = s.combatRegion?.name || 'Lokasi Sekarang';
+    const totalBonusPct = (c.buffMult - 1) * 100;
     const regionOptions = state.regionsList.length
       ? state.regionsList
           .slice()
           .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')))
           .map(
             (r) =>
-              `<option value="${esc(r.slug)}" ${s.combatRegion && r.slug === s.combatRegion.slug ? 'selected' : ''}>${esc(
-                r.name
-              )}</option>`
+              `<option value="${esc(r.slug || r.code || r.id)}" ${
+                s.combatRegion && (r.slug === s.combatRegion.slug || r.id === s.combatRegion.id) ? 'selected' : ''
+              }>${esc(r.name)}</option>`
           )
           .join('')
       : `<option value="">${esc(regionName)}</option>`;
@@ -3856,10 +3623,18 @@
       .map(
         (w) => `
         <tr>
-          <td><strong>Senjata ${w.tier}</strong><div class="tiny">×${fmtDec(w.mTier, 1)} · ${fmtInt(w.count)} unit</div></td>
-          <td class="r num"><strong class="gold">${fmtInt(w.mean)}</strong><div class="tiny">${fmtInt(w.minNormal)}–${fmtInt(w.maxNormal)}</div></td>
-          <td class="r num"><span class="pos">${fmtInt(w.minCrit)}–${fmtInt(w.maxCrit)}</span><div class="tiny">E[D] ${fmtInt(w.expected)}</div></td>
-          <td class="r num">${w.unitPrice > 0 ? `${fmtGold(w.weaponCostGold, 1)}<div class="tiny">${fmtInt(w.dmgPerGold)} d/g</div>` : `<span class="tiny">XP ${fmtInt(w.xp)}</span>`}</td>
+          <td>
+            <strong>Senjata ${w.tier}</strong>
+            <div class="tiny">Pakai ${fmtInt(w.count)} unit</div>
+          </td>
+          <td class="r num">
+            <strong class="gold">${fmtInt(w.mean)}</strong>
+            <div class="tiny">${fmtInt(w.minNormal)} – ${fmtInt(w.maxNormal)}</div>
+          </td>
+          <td class="r num">
+            <strong class="pos">${fmtInt(w.minCrit)} – ${fmtInt(w.maxCrit)}</strong>
+            <div class="tiny">${w.unitPrice > 0 ? `Biaya ~${fmtEmas(w.weaponCostGold, 0)}` : `XP +${fmtInt(w.xp)}`}</div>
+          </td>
         </tr>`
       )
       .join('');
@@ -3868,10 +3643,9 @@
       .map(
         (h) => `
         <tr>
-          <td><strong>Kapal/Drone ${h.tier}</strong><div class="tiny">${fmtInt(h.count)} unit (${fmtInt(h.energyUsed)} E)</div></td>
-          <td class="r num"><strong class="sky">${fmtInt(h.mean)}</strong><div class="tiny">${fmtInt(h.minNormal)}–${fmtInt(h.maxNormal)}</div></td>
-          <td class="r num">${fmtInt(h.expected)}</td>
-          <td class="r num">${fmtInt(h.xp)} XP</td>
+          <td><strong>Kapal / Drone ${h.tier}</strong><div class="tiny">${fmtInt(h.count)} unit (${fmtInt(h.energyUsed)} energi)</div></td>
+          <td class="r num"><strong class="sky">${fmtInt(h.mean)}</strong><div class="tiny">${fmtInt(h.minNormal)} – ${fmtInt(h.maxNormal)}</div></td>
+          <td class="r num">XP +${fmtInt(h.xp)}</td>
         </tr>`
       )
       .join('');
@@ -3879,82 +3653,86 @@
     return `
       <div class="card">
         <div class="card-hd">
-          <span class="card-title">Kekuatan Serangan Stats Saat Ini</span>
-          <span class="badge ok">Buff ×${fmtDec(c.buffMult, 3)}</span>
+          <span class="card-title">Kekuatan Serangan Kamu Sekarang</span>
+          <span class="badge ok">Bonus ${fmtSignedPctVal(totalBonusPct, 0)}</span>
         </div>
-        <div class="kpi-grid cols-4">
-          <div class="kpi"><div class="kpi-label">Level</div><div class="kpi-val num">${fmtInt(c.level)}</div><div class="kpi-sub num">+${fmtInt(c.milestone.levelsNeeded)} lv → w${c.milestone.nextW10}</div></div>
-          <div class="kpi"><div class="kpi-label">Strength</div><div class="kpi-val num">${fmtInt(c.strength)}</div><div class="kpi-sub num">d_w ${fmtDec(c.dw, 1)}</div></div>
-          <div class="kpi"><div class="kpi-label">Senjata/10E</div><div class="kpi-val num gold">${fmtInt(c.w10)}</div><div class="kpi-sub num">${fmtInt(c.weaponsBurned)} total</div></div>
-          <div class="kpi"><div class="kpi-label">T1 (${fmtInt(c.energy)} E)</div><div class="kpi-val num pos">${fmtInt(c.weapons[0].mean)}</div><div class="kpi-sub num">E[D] ${fmtInt(c.weapons[0].expected)}</div></div>
+        <div class="kpi-grid">
+          <div class="kpi">
+            <div class="kpi-label">Serangan T1 (${fmtInt(c.energy)} E)</div>
+            <div class="kpi-val num pos">${fmtInt(c.weapons[0].mean)}</div>
+            <div class="kpi-sub">Rata-rata 1× serang</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">Senjata / 10 Energi</div>
+            <div class="kpi-val num gold">${fmtInt(c.w10)} unit</div>
+            <div class="kpi-sub">+${fmtInt(c.milestone.levelsNeeded)} level jadi ${c.milestone.nextW10}</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">Level &amp; Kekuatan</div>
+            <div class="kpi-val num">${fmtInt(c.level)} / ${fmtInt(c.strength)}</div>
+            <div class="kpi-sub">Lokasi: ${esc(regionName)}</div>
+          </div>
         </div>
-        <div class="tiny" style="margin-top:7px;">
-          Front: <strong>${esc(regionName)}</strong> · Militer +${fmtPct(c.bMilitary, 1)} · Nasionalisme ${c.bNationalism > 0 ? '+10%' : '0%'} · Komando Depan +${fmtPct(c.bKd, 0)}${c.mCapital < 1 ? ' · Penalti Ibu Kota -10%' : ''}
+        <div class="tiny" style="margin-top:8px;">
+          Rincian bonus di <strong>${esc(regionName)}</strong>: Militer Kota <strong>+${fmtPct(c.bMilitary, 0)}</strong> · Ideologi Nasionalisme <strong>${c.bNationalism > 0 ? '+10%' : '0%'}</strong> · Konvoi Komando Depan <strong>+${fmtPct(c.bKd, 0)}</strong>.
         </div>
       </div>
 
       <div class="card">
-        <div class="card-hd"><span class="card-title">Pengaturan Front &amp; Simulasi Stats</span></div>
-        <div class="row" style="margin-bottom:7px;">
-          <div class="field"><label for="sel-combat-region">Wilayah Front</label><select id="sel-combat-region">${regionOptions}</select></div>
-          <div class="field" style="flex:0 0 115px;">
-            <label for="sel-combat-energy">Energi Serang</label>
+        <div class="row" style="margin-bottom:9px;">
+          <div class="field"><label for="sel-combat-region">Wilayah Perang</label><select id="sel-combat-region">${regionOptions}</select></div>
+          <div class="field">
+            <label for="sel-combat-energy">Energi untuk Menyerang</label>
             <select id="sel-combat-energy">
-              <option value="10" ${state.combatEnergyMode === '10' ? 'selected' : ''}>10 E (1 Klik)</option>
-              <option value="100" ${state.combatEnergyMode === '100' ? 'selected' : ''}>100 E</option>
-              <option value="bar" ${state.combatEnergyMode === 'bar' ? 'selected' : ''}>1 Bar (${fmtInt(s.energyMax)} E)</option>
-              <option value="all_ed" ${state.combatEnergyMode === 'all_ed' ? 'selected' : ''}>Semua ED (${fmtInt(s.energyDrinks + s.liveEnergy)} E)</option>
-              <option value="custom" ${state.combatEnergyMode === 'custom' ? 'selected' : ''}>Custom E</option>
+              <option value="10" ${state.combatEnergyMode === '10' ? 'selected' : ''}>1× Klik (10 energi)</option>
+              <option value="100" ${state.combatEnergyMode === '100' ? 'selected' : ''}>100 energi</option>
+              <option value="bar" ${state.combatEnergyMode === 'bar' ? 'selected' : ''}>1 Bar Penuh (${fmtInt(s.energyMax)} energi)</option>
+              <option value="all_ed" ${state.combatEnergyMode === 'all_ed' ? 'selected' : ''}>Habis Semua Minuman (${fmtInt(s.energyDrinks + s.liveEnergy)})</option>
+              <option value="custom" ${state.combatEnergyMode === 'custom' ? 'selected' : ''}>Angka Bebas</option>
             </select>
           </div>
           ${
             state.combatEnergyMode === 'custom'
-              ? `<div class="field" style="flex:0 0 85px;"><label for="inp-combat-e">Energi</label><input id="inp-combat-e" type="number" min="10" step="10" value="${esc(state.combatCustomEnergy)}"></div>`
+              ? `<div class="field" style="flex:0 0 90px;"><label for="inp-combat-e">Energi</label><input id="inp-combat-e" type="number" min="10" step="10" value="${esc(state.combatCustomEnergy)}"></div>`
               : ''
           }
         </div>
-        <div class="row">
-          <div class="field"><label for="inp-whatif-str">Simulasi +Strength</label><input id="inp-whatif-str" type="number" step="5" value="${esc(state.combatWhatIfStr)}"></div>
-          <div class="field"><label for="inp-whatif-lv">Simulasi +Level</label><input id="inp-whatif-lv" type="number" step="1" value="${esc(state.combatWhatIfLv)}"></div>
-          <div class="field"><label for="inp-kd-pct">Komando Depan (%)</label><input id="inp-kd-pct" type="number" min="0" max="8" step="1" placeholder="${fmtDec(s.convoy.forwardCommandPct, 0)}" value="${esc(state.overrides.combatForwardPct)}"></div>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-hd">
-          <span class="card-title">Damage Senjata T1–T5 (${fmtInt(c.energy)} E)</span>
-          <span class="badge">Crit 1.5× (5%)</span>
-        </div>
         <table>
-          <thead><tr><th>Senjata</th><th class="r">Rata-rata / Normal</th><th class="r">Crit 1.5×</th><th class="r">Biaya / XP</th></tr></thead>
+          <thead>
+            <tr><th>Senjata</th><th class="r">Rata-rata / Normal</th><th class="r">Jika Kritis (1,5×)</th></tr>
+          </thead>
           <tbody>${weaponRows}</tbody>
         </table>
       </div>
 
-      <div class="card">
-        <div class="card-hd">
-          <span class="card-title">Damage Kapal / Drone T1–T5 (40 E/Blok, ×4.4)</span>
-          <span class="badge info">${fmtInt(c.blocks40)} Blok</span>
+      <details class="fold">
+        <summary>Serangan Kapal / Drone &amp; Simulasi Tambah Kekuatan</summary>
+        <div class="row" style="margin-bottom:9px;">
+          <div class="field"><label for="inp-whatif-str">Coba Tambah Kekuatan (+)</label><input id="inp-whatif-str" type="number" step="5" value="${esc(state.combatWhatIfStr)}"></div>
+          <div class="field"><label for="inp-whatif-lv">Coba Tambah Level (+)</label><input id="inp-whatif-lv" type="number" step="1" value="${esc(state.combatWhatIfLv)}"></div>
+          <div class="field"><label for="inp-kd-pct">Komando Depan (%)</label><input id="inp-kd-pct" type="number" min="0" max="8" step="1" placeholder="${fmtDec(s.convoy.forwardCommandPct, 0)}" value="${esc(state.overrides.combatForwardPct)}"></div>
         </div>
         <table>
-          <thead><tr><th>Unit</th><th class="r">Rata-rata / Normal</th><th class="r">E[Damage]</th><th class="r">XP</th></tr></thead>
+          <thead><tr><th>Kapal / Drone (40 energi/blok)</th><th class="r">Rata-rata / Normal</th><th class="r">XP</th></tr></thead>
           <tbody>${heavyRows}</tbody>
         </table>
-      </div>
+      </details>
     `;
   }
 
-  function renderChatTab() {
+  // ---- TAB 4: TERJEMAH CHAT & DM + PENGATURAN LANJUTAN ----
+  function renderChatTab(s) {
+    const ov = state.overrides;
     const langOptions = Core.TRANSLATE_LANGS.filter((l) => l.code !== 'id')
       .map((l) => `<option value="${esc(l.code)}" ${state.trBoxTarget === l.code ? 'selected' : ''}>${esc(l.name)}</option>`)
       .join('');
 
     const multiHtml = state.trBoxMulti
-      ? `<div style="display:flex;flex-direction:column;gap:5px;margin-top:8px;">
+      ? `<div style="display:flex;flex-direction:column;gap:6px;margin-top:8px;">
           ${[
-            ['tr', '🇹🇷 Turki (TR)', state.trBoxMulti.tr],
-            ['es', '🇪🇸 Spanyol (ES)', state.trBoxMulti.es],
-            ['en', '🇬🇧 Inggris (EN)', state.trBoxMulti.en]
+            ['tr', '🇹🇷 Turki', state.trBoxMulti.tr],
+            ['es', '🇪🇸 Spanyol', state.trBoxMulti.es],
+            ['en', '🇬🇧 Inggris', state.trBoxMulti.en]
           ]
             .map(
               ([code, lbl, val]) => `<div class="strat-box">
@@ -3965,7 +3743,7 @@
                     <button type="button" class="chip active" data-insert-tr="${code}">Masukkan ke Chat</button>
                   </div>
                 </div>
-                <div style="font-size:12px;color:#f8fafc;word-break:break-word;">${esc(val || '—')}</div>
+                <div style="font-size:12.5px;color:#f8fafc;word-break:break-word;">${esc(val || '—')}</div>
               </div>`
             )
             .join('')}
@@ -3975,52 +3753,48 @@
     return `
       <div class="card">
         <div class="card-hd">
-          <span class="card-title">Auto-Translate Chat Publik &amp; DM</span>
-          <span class="badge ${state.trAutoEnabled ? 'ok' : ''}">${state.trAutoEnabled ? 'Aktif' : 'Manual'} · ${fmtInt(state.trStatsCount)} teks</span>
+          <span class="card-title">Terjemahan Otomatis Chat &amp; Pesan DM</span>
+          <span class="badge ${state.trAutoEnabled ? 'ok' : ''}">${state.trAutoEnabled ? 'Aktif' : 'Nonaktif'}</span>
         </div>
-        <label class="toggle-line" style="cursor:pointer;margin-bottom:7px;">
-          <span>Terjemahkan otomatis tiap pesan chat asing ke <strong>Bahasa Indonesia</strong></span>
+        <label class="toggle-line" style="cursor:pointer;margin-bottom:8px;">
+          <span>Terjemahkan otomatis pesan bahasa asing ke <strong>Indonesia</strong></span>
           <input id="chk-tr-auto" type="checkbox" ${state.trAutoEnabled ? 'checked' : ''}>
         </label>
         <div class="row">
           <div class="field">
-            <label for="sel-tr-skip">Bahasa yang Dilewati (Tidak Auto-Terjemah)</label>
+            <label for="sel-tr-skip">Bahasa yang Tidak Perlu Diterjemahkan Otomatis</label>
             <select id="sel-tr-skip">
-              <option value="id_en" ${state.trSkipMode === 'id_en' ? 'selected' : ''}>Indonesia &amp; Inggris (hanya terjemah TR, ES, RU, dll)</option>
+              <option value="id_en" ${state.trSkipMode === 'id_en' ? 'selected' : ''}>Indonesia &amp; Inggris (hanya terjemah Turki, Spanyol, Rusia, dll)</option>
               <option value="id_only" ${state.trSkipMode === 'id_only' ? 'selected' : ''}>Hanya Indonesia (terjemahkan Inggris juga)</option>
-              <option value="none" ${state.trSkipMode === 'none' ? 'selected' : ''}>Jangan lewati (terjemahkan semua selain ID)</option>
+              <option value="none" ${state.trSkipMode === 'none' ? 'selected' : ''}>Terjemahkan semua bahasa selain Indonesia</option>
             </select>
           </div>
           <div class="field" style="flex:0 0 auto;justify-content:flex-end;">
             <label>&nbsp;</label>
-            <button type="button" class="icon-btn primary" id="btn-rescan-chat" style="height:30px;">↻ Scan Chat</button>
+            <button type="button" class="icon-btn primary" id="btn-rescan-chat" style="height:32px;">↻ Scan Ulang</button>
           </div>
         </div>
-        <div class="tiny" style="margin-top:6px;">
-          • Setiap pesan chat &amp; DM juga punya tombol <strong>🌐</strong> untuk terjemah manual kapan saja, plus tombol <strong>↩ Balas [TR/ES/...]</strong>.<br>
-          • Di atas kotak ketik Chat &amp; DM tersedia tombol cepat <strong>TR / ES / EN</strong> + <strong>🌐 ID → Target</strong> (atau tekan <strong>Alt+T</strong> saat mengetik).
+        <div class="tiny" style="margin-top:8px;">
+          <strong>Cara balas cepat di Chat atau DM (/messages):</strong><br>
+          Ketik <strong>Bahasa Indonesia</strong> di kotak pesan → pilih <strong>Turki / Spanyol / Inggris</strong> di bar atas kotak ketik → klik <strong>Terjemahkan</strong> (atau tekan <strong>Alt + T</strong>).
         </div>
       </div>
 
       <div class="card">
         <div class="card-hd">
-          <span class="card-title">Translator Cepat Ketikan Indonesia</span>
-          <span class="badge info">Shortcut Chat: Alt+T</span>
+          <span class="card-title">Terjemahkan Ketikan Indonesia</span>
         </div>
-        <div class="field" style="margin-bottom:7px;">
+        <div class="field" style="margin-bottom:8px;">
           <label for="txt-tr-source">Tulis pesan dalam Bahasa Indonesia</label>
-          <textarea id="txt-tr-source" placeholder="Contoh: Halo teman, apakah kalian mau beli senjata T1 dengan harga bagus?">${esc(state.trBoxSource)}</textarea>
+          <textarea id="txt-tr-source" placeholder="Contoh: Halo kawan, apakah kamu mau beli senjata T1?">${esc(state.trBoxSource)}</textarea>
         </div>
-        <div class="row" style="margin-bottom:7px;">
-          <div class="field">
-            <label for="sel-tr-target">Bahasa Tujuan Tunggal</label>
-            <select id="sel-tr-target">${langOptions}</select>
-          </div>
+        <div class="row" style="margin-bottom:8px;">
+          <div class="field"><label for="sel-tr-target">Bahasa Tujuan</label><select id="sel-tr-target">${langOptions}</select></div>
           <div class="field" style="flex:0 0 auto;justify-content:flex-end;">
             <label>&nbsp;</label>
             <div class="row">
-              <button type="button" class="icon-btn primary" id="btn-tr-single" style="height:30px;" ${state.trBoxBusy ? 'disabled' : ''}>Terjemahkan</button>
-              <button type="button" class="icon-btn" id="btn-tr-multi" style="height:30px;" ${state.trBoxBusy ? 'disabled' : ''}>TR + ES + EN</button>
+              <button type="button" class="icon-btn primary" id="btn-tr-single" style="height:32px;" ${state.trBoxBusy ? 'disabled' : ''}>Terjemahkan</button>
+              <button type="button" class="icon-btn" id="btn-tr-multi" style="height:32px;" ${state.trBoxBusy ? 'disabled' : ''}>Turki + Spanyol + Inggris</button>
             </div>
           </div>
         </div>
@@ -4028,7 +3802,7 @@
           state.trBoxResult
             ? `<div class="strat-box best">
                 <div class="card-hd" style="margin-bottom:4px;">
-                  <strong>Hasil (ID → ${Core.langShortLabel(state.trBoxTarget)})</strong>
+                  <strong>Hasil (${Core.langShortLabel(state.trBoxTarget)})</strong>
                   <div class="row">
                     <button type="button" class="chip" id="btn-copy-tr-single">Salin</button>
                     <button type="button" class="chip active" id="btn-insert-tr-single">Masukkan ke Chat</button>
@@ -4040,115 +3814,47 @@
         }
         ${multiHtml}
       </div>
-    `;
-  }
 
-  function renderSettingsTab(s) {
-    const ov = state.overrides;
-    const epList = [
-      ['me', '/api/me'],
-      ['companies', '/api/companies'],
-      ['convoy', '/api/convoy'],
-      ['regions', '/api/regions'],
-      ['regionDetail', '/api/regions/{slug}'],
-      ['stateDetail', '/api/states/{id}'],
-      ['globalMarket', '/api/global-market'],
-      ['bank', '/api/bank'],
-      ['localMarket', '/api/market'],
-      ['fx', '/api/fx/{cur}']
-    ];
-    const badges = epList
-      .map(([k, lbl]) => {
-        const st = state.endpointStatus[k];
-        return `<span class="badge ${st?.ok ? 'ok' : ''}">${st?.ok ? '●' : '○'} ${esc(lbl)}</span>`;
-      })
-      .join(' ');
-
-    return `
-      <div class="card">
-        <div class="card-hd">
-          <span class="card-title">Status Data Live &amp; Auto-Refresh</span>
-          <span class="badge ${hasUsableAuth() ? 'ok' : 'warn'}">${
-            hasUsableAuth() ? 'Auth Sesi Siap' : 'Menunggu Trafik Game'
-          }</span>
-        </div>
-        <div class="chip-row" style="margin-bottom:8px;">${badges}</div>
-        <div class="tiny num" style="margin-bottom:8px;">
-          Header tertangkap: <strong>${esc(authHeaderSummary())}</strong>
-        </div>
-        <div class="row">
+      <details class="fold">
+        <summary>Pengaturan Panel &amp; Coba Ubah Angka Manual (Simulasi)</summary>
+        <div class="row" style="margin-bottom:8px;">
           <div class="field">
-            <label for="sel-refresh">Auto-Refresh Live (saat panel terbuka)</label>
+            <label for="sel-refresh">Perbarui Data Otomatis</label>
             <select id="sel-refresh">
-              <option value="0" ${state.autoRefreshSec === 0 ? 'selected' : ''}>Mati (Hanya pasif + tombol Sync)</option>
+              <option value="0" ${state.autoRefreshSec === 0 ? 'selected' : ''}>Manual saja (klik Perbarui)</option>
               <option value="30" ${state.autoRefreshSec === 30 ? 'selected' : ''}>Setiap 30 detik</option>
-              <option value="60" ${state.autoRefreshSec === 60 ? 'selected' : ''}>Setiap 60 detik</option>
+              <option value="60" ${state.autoRefreshSec === 60 ? 'selected' : ''}>Setiap 1 menit</option>
               <option value="120" ${state.autoRefreshSec === 120 ? 'selected' : ''}>Setiap 2 menit</option>
-            </select>
-          </div>
-          <div class="field" style="flex:0 0 auto;justify-content:flex-end;">
-            <label>&nbsp;</label>
-            <button type="button" class="icon-btn primary" id="btn-copy-summary" style="height:30px;">Salin Ringkasan</button>
-          </div>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-hd">
-          <span class="card-title">Override / Simulasi What-If (Kosongkan = Live)</span>
-          ${
-            s.hasOverride
-              ? `<button type="button" class="icon-btn primary" id="btn-reset-ov">Reset Semua ke Live</button>`
-              : `<span class="badge ok">100% Live</span>`
-          }
-        </div>
-        <div class="tiny" style="margin-bottom:8px;">Semua angka default ditarik live dari server. Isi kotak di bawah hanya jika ingin simulasi kenaikan stats, level pabrik, perubahan pajak negara, atau harga pasar.</div>
-        <div class="row" style="margin-bottom:6px;">
-          <div class="field"><label>Level</label><input data-ov="level" type="number" placeholder="${fmtInt(Core.toNum(s.me.level, 1))}" value="${esc(ov.level)}"></div>
-          <div class="field"><label>Strength</label><input data-ov="strength" type="number" placeholder="${fmtInt(Core.toNum(s.me.strength, 0))}" value="${esc(ov.strength)}"></div>
-          <div class="field"><label>Economy</label><input data-ov="economySkill" type="number" placeholder="${fmtInt(Core.toNum(s.me.economySkill, 0))}" value="${esc(ov.economySkill)}"></div>
-          <div class="field"><label>Education</label><input data-ov="education" type="number" placeholder="${fmtInt(Core.toNum(s.me.education, 0))}" value="${esc(ov.education)}"></div>
-        </div>
-        <div class="row" style="margin-bottom:6px;">
-          <div class="field"><label>Kerja Hari Ini</label><input data-ov="workEnergyToday" type="number" placeholder="${fmtInt(Core.toNum(s.me.workEnergyToday, 0))}" value="${esc(ov.workEnergyToday)}"></div>
-          <div class="field"><label>Lv Pabrik RAW</label><input data-ov="rawLevel" type="number" placeholder="${fmtInt(Core.toNum(s.rawCompany?.level, 1))}" value="${esc(ov.rawLevel)}"></div>
-          <div class="field"><label>Lv Pabrik MFG</label><input data-ov="mfgLevel" type="number" placeholder="${fmtInt(Core.toNum(s.mfgCompany?.level, 1))}" value="${esc(ov.mfgLevel)}"></div>
-        </div>
-        <div class="row" style="margin-bottom:6px;">
-          <div class="field"><label>Pjk Prod (%)</label><input data-ov="productionTaxPct" type="number" step="0.1" placeholder="${fmtDec(s.taxes.prodTaxRate * 100, 1)}" value="${esc(ov.productionTaxPct)}"></div>
-          <div class="field"><label>Bea Ekspor (%)</label><input data-ov="exportTaxPct" type="number" step="0.1" placeholder="${fmtDec(s.taxes.rawExportTaxRate * 100, 1)}" value="${esc(ov.exportTaxPct)}"></div>
-          <div class="field"><label>Bea Impor (%)</label><input data-ov="importTaxPct" type="number" step="0.1" placeholder="${fmtDec(s.taxes.rawImportTaxRate * 100, 1)}" value="${esc(ov.importTaxPct)}"></div>
-        </div>
-        <div class="row" style="margin-bottom:6px;">
-          <div class="field"><label>Harga RAW (g)</label><input data-ov="rawPriceGold" type="number" step="0.01" placeholder="${fmtDec(s.rawBook.bestAsk, 2)}" value="${esc(ov.rawPriceGold)}"></div>
-          <div class="field"><label>Harga MFG (g)</label><input data-ov="mfgPriceGold" type="number" step="0.01" placeholder="${fmtDec(s.mfgBook.bestAsk, 2)}" value="${esc(ov.mfgPriceGold)}"></div>
-          <div class="field">
-            <label>Premium</label>
-            <select data-ov="isPremium">
-              <option value="auto" ${ov.isPremium === 'auto' ? 'selected' : ''}>Auto (${s.isPremium ? 'Ya' : 'Tidak'})</option>
-              <option value="yes" ${ov.isPremium === 'yes' ? 'selected' : ''}>Ya (12.500)</option>
-              <option value="no" ${ov.isPremium === 'no' ? 'selected' : ''}>Tidak (10.000)</option>
-            </select>
-          </div>
-        </div>
-        <div class="row">
-          <div class="field">
-            <label>Nasionalisme Front</label>
-            <select data-ov="combatNationalism">
-              <option value="auto" ${ov.combatNationalism === 'auto' ? 'selected' : ''}>Auto (${s.combatNationalism ? '+10%' : '0%'})</option>
-              <option value="yes" ${ov.combatNationalism === 'yes' ? 'selected' : ''}>Aktif (+10%)</option>
-              <option value="no" ${ov.combatNationalism === 'no' ? 'selected' : ''}>Nonaktif (0%)</option>
             </select>
           </div>
           <div class="field" style="flex:0 0 auto;justify-content:flex-end;">
             <label>Posisi Panel</label>
             <div class="row">
-              <button type="button" class="chip" id="btn-dock-left">Dock Kiri</button>
-              <button type="button" class="chip" id="btn-dock-right">Dock Kanan</button>
+              <button type="button" class="chip" id="btn-dock-left">Kiri</button>
+              <button type="button" class="chip" id="btn-dock-right">Kanan</button>
+              <button type="button" class="chip" id="btn-copy-summary">Salin Laporan</button>
             </div>
           </div>
         </div>
-      </div>
+        <div class="sep"></div>
+        <div class="card-hd" style="margin-bottom:6px;">
+          <span class="tiny">Kosongkan kotak di bawah untuk memakai data asli dari game.</span>
+          ${s.hasOverride ? `<button type="button" class="icon-btn primary" id="btn-reset-ov">Reset ke Asli</button>` : ''}
+        </div>
+        <div class="row" style="margin-bottom:6px;">
+          <div class="field"><label>Pajak Prod (%)</label><input data-ov="productionTaxPct" type="number" step="0.1" placeholder="${fmtDec(s.taxes.prodTaxRate * 100, 1)}" value="${esc(ov.productionTaxPct)}"></div>
+          <div class="field"><label>Pajak Ekspor (%)</label><input data-ov="exportTaxPct" type="number" step="0.1" placeholder="${fmtDec(s.taxes.rawExportTaxRate * 100, 1)}" value="${esc(ov.exportTaxPct)}"></div>
+          <div class="field"><label>Harga Besi</label><input data-ov="rawPriceGold" type="number" step="0.01" placeholder="${fmtDec(s.rawBook.bestAsk, 2)}" value="${esc(ov.rawPriceGold)}"></div>
+          <div class="field"><label>Harga T1</label><input data-ov="mfgPriceGold" type="number" step="0.01" placeholder="${fmtDec(s.mfgBook.bestAsk, 2)}" value="${esc(ov.mfgPriceGold)}"></div>
+        </div>
+        <div class="row" style="margin-bottom:6px;">
+          <div class="field"><label>Level</label><input data-ov="level" type="number" placeholder="${fmtInt(Core.toNum(s.me.level, 1))}" value="${esc(ov.level)}"></div>
+          <div class="field"><label>Kekuatan</label><input data-ov="strength" type="number" placeholder="${fmtInt(Core.toNum(s.me.strength, 0))}" value="${esc(ov.strength)}"></div>
+          <div class="field"><label>Ekonomi</label><input data-ov="economySkill" type="number" placeholder="${fmtInt(Core.toNum(s.me.economySkill, 0))}" value="${esc(ov.economySkill)}"></div>
+          <div class="field"><label>Pendidikan</label><input data-ov="education" type="number" placeholder="${fmtInt(Core.toNum(s.me.education, 0))}" value="${esc(ov.education)}"></div>
+        </div>
+        <div class="tiny" style="margin-top:6px;">Status koneksi sesi: <strong>${esc(authHeaderSummary())}</strong></div>
+      </details>
     `;
   }
 
@@ -4156,7 +3862,7 @@
     if (!shadowRoot) return;
     const panel = shadowRoot.getElementById('panel');
     if (!panel) return;
-    const w = panel.offsetWidth || 480;
+    const w = panel.offsetWidth || 460;
     const h = panel.offsetHeight || 540;
     const maxL = Math.max(8, window.innerWidth - w - 8);
     const maxT = Math.max(8, window.innerHeight - h - 8);
@@ -4199,16 +3905,16 @@
     const rawName = Core.itemDisplayName(s.rawItemType, 'T1');
     const mfgName = Core.itemDisplayName(s.mfgItemType, s.mfgTier);
     return [
-      `[Parlamentum Helper v${VERSION}] ${s.me?.name || 'Player'} (Lv ${s.level} · STR ${s.strength} · ECO ${s.economySkill} · EDU ${s.education})`,
-      `Kerja Hari Ini: ${fmtInt(s.workEnergyToday)} / ${fmtInt(s.threshold)} E | Stok ED: ${fmtInt(s.energyDrinks)}`,
-      `Pabrik RAW: ${s.rawCompany?.name || '-'} (Lv ${s.rawRate?.compLevel || '-'}) → ${fmtDec(s.rawRate?.estNetPer1E || 0, 3)} ${rawName} bersih/ED`,
-      `• Sisa ke ${fmtInt(s.threshold)} (${fmtInt(s.remainToThreshold)} E): ${fmtInt(s.sims.remainToCap.netUnits)} ${rawName}`,
-      `• Full 0→${fmtInt(s.threshold)}: ${fmtInt(s.sims.fullFreshCap.netUnits)} ${rawName}`,
-      `• Habis Semua ED (${fmtInt(s.energyDrinks)} E): ${fmtInt(s.sims.allEd.netUnits)} ${rawName} (lembur ${fmtInt(s.sims.allEd.overtimeEnergyUsed)} E)`,
-      `Pasar Global & Pajak (${s.taxes.stateName}): Pjk Prod ${fmtPct(s.taxes.prodTaxRate, 1)} | Bea Ekspor ${fmtPct(s.taxes.effectiveExportTaxRate, 1)}`,
-      `• ${rawName}: Pasar ${fmtGold(s.rawPriceGold)} | Impas ${fmtGold(s.econ.raw.rec.breakEven)} | Rek ${fmtGold(s.econ.raw.rec.recommended)} | Untung ${fmtSignedGold(s.econ.raw.profitPer1E, 4)}/ED | Margin ${fmtDec(s.econ.raw.marginPct, 1)}% | ROI ${fmtSignedPctVal(s.econ.raw.roiPct, 1)}`,
-      `• ${mfgName} (Mandiri): Pasar ${fmtGold(s.mfgPriceGold)} | Impas ${fmtGold(s.econ.integrated.rec.breakEven)} | Rek ${fmtGold(s.econ.integrated.rec.recommended)} | Untung ${fmtSignedGold(s.econ.integrated.profitPer1E, 4)}/ED | Margin ${fmtDec(s.econ.integrated.marginPct, 1)}% | ROI ${fmtSignedPctVal(s.econ.integrated.roiPct, 1)}`,
-      `Serangan (${fmtInt(s.combat.energy)} E, w10=${s.combat.w10}, d_w=${fmtDec(s.combat.dw, 1)}, Buff ×${fmtDec(s.combat.buffMult, 2)}): T1 ${fmtInt(s.combat.weapons[0].mean)} | T3 ${fmtInt(s.combat.weapons[2].mean)} | T5 ${fmtInt(s.combat.weapons[4].mean)}`
+      `Parlamentum Helper — ${s.me?.name || 'Akun'} (Level ${s.level} · Kekuatan ${s.strength} · Ekonomi ${s.economySkill} · Pendidikan ${s.education})`,
+      `Energi hari ini: ${fmtInt(s.workEnergyToday)} / ${fmtInt(s.threshold)} | Stok Minuman Energi: ${fmtInt(s.energyDrinks)}`,
+      `Hasil 1× kerja penuh (300 energi): ${fmtInt(s.sims.oneShift.netUnits)} ${rawName} bersih`,
+      `• Sisa ke ${fmtInt(s.threshold)}: ${fmtInt(s.sims.remainToCap.netUnits)} ${rawName}`,
+      `• Penuh 0→${fmtInt(s.threshold)}: ${fmtInt(s.sims.fullFreshCap.netUnits)} ${rawName}`,
+      `• Habis semua Minuman Energi: ${fmtInt(s.sims.allEd.netUnits)} ${rawName}`,
+      `Untung & Harga Jual (${s.taxes.stateName}, Pajak Produksi ${fmtPct(s.taxes.prodTaxRate, 1)}, Pajak Ekspor ${fmtPct(s.taxes.effectiveExportTaxRate, 1)}):`,
+      `• ${rawName}: Pasar ${fmtEmas(s.rawPriceGold)} | Saran Jual ${fmtEmas(s.econ.raw.rec.recommended)} | Untung ${fmtSignedEmas(s.econ.raw.profitPer1E * s.threshold, 0)} / ${fmtInt(s.threshold)} energi (Margin ${fmtDec(s.econ.raw.marginPct, 1)}%)`,
+      `• ${mfgName} (olah sendiri): Pasar ${fmtEmas(s.mfgPriceGold)} | Saran Jual ${fmtEmas(s.econ.integrated.rec.recommended)} | Untung ${fmtSignedEmas(s.econ.integrated.profitPer1E * s.threshold, 0)} / ${fmtInt(s.threshold)} energi (Margin ${fmtDec(s.econ.integrated.marginPct, 1)}%)`,
+      `Serangan (${fmtInt(s.combat.energy)} energi): T1 ${fmtInt(s.combat.weapons[0].mean)} | T3 ${fmtInt(s.combat.weapons[2].mean)} | T5 ${fmtInt(s.combat.weapons[4].mean)}`
     ].join('\n');
   }
 
@@ -4221,10 +3927,10 @@
     const trainSec = training ? Math.max(0, Math.floor((training.endsAtMs - Date.now()) / 1000)) : 0;
 
     strip.innerHTML = `
-      <span class="timer-pill num" title="Reset harian 00:00 UTC (lembur 12.500 & jatah roti)">🕛 Reset UTC: <strong>${fmtDur(timers.secToReset)}</strong></span>
-      <span class="timer-pill num ${timers.goldenActive ? 'hot' : ''}" title="Jam Emas 17:00–18:00 UTC (×2 XP & ×2 regen energi)">✨ ${timers.goldenActive ? 'Golden AKTIF' : 'Golden'}: <strong>${fmtDur(timers.secToGolden)}</strong></span>
-      <span class="timer-pill num ${timers.secToEdReady === 0 ? 'ok' : ''}" title="Jeda 10 menit antar minum Energy Drink">🥤 ED: <strong>${fmtDur(timers.secToEdReady)}</strong></span>
-      ${training ? `<span class="timer-pill num" title="Latihan stat berjalan">📚 ${esc(training.label)}: <strong>${fmtDur(trainSec)}</strong></span>` : ''}
+      <span class="timer-pill num" title="Reset batas 12.500 energi tiap jam 07:00 WIB (00:00 UTC)">🕛 Reset Harian: <strong>${fmtDur(timers.secToReset)}</strong></span>
+      <span class="timer-pill num ${timers.goldenActive ? 'hot' : ''}" title="Jam Emas (×2 XP & ×2 isi energi)">✨ ${timers.goldenActive ? 'Jam Emas AKTIF' : 'Jam Emas'}: <strong>${fmtDur(timers.secToGolden)}</strong></span>
+      <span class="timer-pill num ${timers.secToEdReady === 0 ? 'ok' : ''}" title="Jeda minum Minuman Energi berikutnya">🥤 Minum lagi: <strong>${fmtDur(timers.secToEdReady)}</strong></span>
+      ${training ? `<span class="timer-pill num">📚 Latih ${esc(training.label)}: <strong>${fmtDur(trainSec)}</strong></span>` : ''}
     `;
   }
 
@@ -4249,39 +3955,27 @@
       <section id="panel" role="region" aria-label="Parlamentum Helper" hidden>
         <header class="hdr">
           <div class="hdr-left">
-            <button type="button" class="drag-handle" id="drag-handle" title="Geser panel (atau gunakan tombol panah saat fokus)" aria-label="Pegangan geser panel Parlamentum Helper. Gunakan tombol panah untuk memindahkan.">⠿</button>
+            <button type="button" class="drag-handle" id="drag-handle" title="Geser panel (atau gunakan tombol panah saat fokus)" aria-label="Geser panel Parlamentum Helper">⠿</button>
             <div style="min-width:0;">
               <div class="brand-title" id="hdr-title">Parlamentum Helper</div>
-              <div class="brand-sub num" id="hdr-sub">Menunggu data live…</div>
+              <div class="brand-sub num" id="hdr-sub">Menghubungkan data live…</div>
             </div>
           </div>
           <div class="hdr-actions">
-            <button type="button" class="icon-btn primary" id="btn-sync" title="Ambil data terbaru dari API">↻ Sync</button>
+            <button type="button" class="icon-btn primary" id="btn-sync" title="Ambil data terbaru dari Parlamentum">↻ Perbarui</button>
             <button type="button" class="icon-btn" id="btn-close" aria-label="Tutup panel">✕</button>
           </div>
         </header>
         <div class="timer-strip" id="timer-strip"></div>
-        <nav class="quick-nav" aria-label="Navigasi cepat Parlamentum">
-          <a class="qlink" href="/dashboard">Dashboard</a>
-          <a class="qlink" href="/company">Pabrik</a>
-          <a class="qlink" href="/global-market">Pasar Global</a>
-          <a class="qlink" href="/market">Pasar Lokal</a>
-          <a class="qlink" href="/bank">Bank Dunia</a>
-          <a class="qlink" href="/fx">Valas</a>
-          <a class="qlink" href="/messages">DM</a>
-          <a class="qlink" href="/wars/world">Perang</a>
-        </nav>
-        <div class="tabs" role="tablist" aria-label="Bagian kalkulator">
-          <button type="button" class="tab-btn" role="tab" data-tab="prod" aria-selected="true">⚡ ED</button>
-          <button type="button" class="tab-btn" role="tab" data-tab="profit" aria-selected="false">💰 Profit</button>
-          <button type="button" class="tab-btn" role="tab" data-tab="ops" aria-selected="false">🏭 Pabrik</button>
-          <button type="button" class="tab-btn" role="tab" data-tab="combat" aria-selected="false">⚔️ Serang</button>
-          <button type="button" class="tab-btn" role="tab" data-tab="chat" aria-selected="false">🌐 Chat</button>
-          <button type="button" class="tab-btn" role="tab" data-tab="settings" aria-selected="false">⚙️ Sim</button>
+        <div class="tabs" role="tablist" aria-label="Menu utama">
+          <button type="button" class="tab-btn" role="tab" data-tab="prod" aria-selected="true">⚡ Produksi</button>
+          <button type="button" class="tab-btn" role="tab" data-tab="profit" aria-selected="false">💰 Untung</button>
+          <button type="button" class="tab-btn" role="tab" data-tab="combat" aria-selected="false">⚔️ Serangan</button>
+          <button type="button" class="tab-btn" role="tab" data-tab="chat" aria-selected="false">🌐 Terjemah</button>
         </div>
         <div class="body" id="panel-body"></div>
         <footer class="foot">
-          <span id="foot-status">Read-only · Dinamis</span>
+          <span id="foot-status">Data otomatis · Aman</span>
           <a href="https://posnew.com/tools#parlamentum-helper" target="_blank" rel="noopener noreferrer">PosNew Tools v${VERSION}</a>
         </footer>
       </section>
@@ -4349,7 +4043,7 @@
       handle.classList.remove('dragging');
       if (moved && panelPos) {
         savePrefs({ panelPos });
-        announce('Panel Parlamentum Helper dipindahkan');
+        announce('Panel dipindahkan');
       }
     });
 
@@ -4358,16 +4052,14 @@
       const rect = panel.getBoundingClientRect();
       let l = rect.left;
       let t = rect.top;
-      let dir = '';
-      if (e.key === 'ArrowLeft') { l -= step; dir = 'ke kiri'; }
-      else if (e.key === 'ArrowRight') { l += step; dir = 'ke kanan'; }
-      else if (e.key === 'ArrowUp') { t -= step; dir = 'ke atas'; }
-      else if (e.key === 'ArrowDown') { t += step; dir = 'ke bawah'; }
+      if (e.key === 'ArrowLeft') l -= step;
+      else if (e.key === 'ArrowRight') l += step;
+      else if (e.key === 'ArrowUp') t -= step;
+      else if (e.key === 'ArrowDown') t += step;
       else return;
       e.preventDefault();
       clampPanelPosition(l, t);
       savePrefs({ panelPos });
-      announce(`Panel dipindahkan ${dir}`);
     });
 
     window.addEventListener('resize', () => {
@@ -4387,18 +4079,6 @@
         state.selectedMfgCompanyId = el.value;
         savePrefs({ selectedMfgCompanyId: el.value });
         syncAllLive(false);
-        renderUI();
-      } else if (el.id === 'inp-ed-mode') {
-        state.customEnergyMode = el.value;
-        savePrefs({ customEnergyMode: el.value });
-        renderUI();
-      } else if (el.id === 'sel-target-mode') {
-        state.targetMode = el.value === 'roi' ? 'roi' : 'margin';
-        savePrefs({ targetMode: state.targetMode });
-        renderUI();
-      } else if (el.id === 'sel-eff-mode') {
-        state.profitEffMode = el.value;
-        savePrefs({ profitEffMode: el.value });
         renderUI();
       } else if (el.id === 'chk-wto-buyer') {
         state.assumeWtoBuyer = Boolean(el.checked);
@@ -4468,7 +4148,7 @@
         savePrefs({ edCostGold: state.edCostGold });
         renderUI();
       } else if (el.id === 'inp-margin') {
-        state.targetPct = Math.max(0, Core.toNum(el.value, 30));
+        state.targetPct = Math.max(0, Math.min(90, Core.toNum(el.value, 35)));
         savePrefs({ targetPct: state.targetPct });
         renderUI();
       } else if (el.id === 'inp-combat-e') {
@@ -4492,14 +4172,6 @@
         state.upgradeRawBurn = Math.max(0, Core.toNum(el.value, 0));
         savePrefs({ upgradeRawBurn: state.upgradeRawBurn });
         renderUI();
-      } else if (el.id === 'inp-up-mfg-g') {
-        state.upgradeMfgGold = Math.max(0, Core.toNum(el.value, 0));
-        savePrefs({ upgradeMfgGold: state.upgradeMfgGold });
-        renderUI();
-      } else if (el.id === 'inp-up-mfg-b') {
-        state.upgradeMfgBurn = Math.max(0, Core.toNum(el.value, 0));
-        savePrefs({ upgradeMfgBurn: state.upgradeMfgBurn });
-        renderUI();
       } else if (el.id === 'txt-tr-source') {
         state.trBoxSource = el.value;
       } else if (el.dataset && el.dataset.ov && el.tagName === 'INPUT') {
@@ -4512,9 +4184,8 @@
       const btn = e.target.closest('button');
       if (!btn) return;
       if (btn.dataset.presetEnergy) {
-        state.customEnergyMode = 'target';
         state.customEnergyValue = Core.toNum(btn.dataset.presetEnergy, 12500);
-        savePrefs({ customEnergyMode: 'target', customEnergyValue: state.customEnergyValue });
+        savePrefs({ customEnergyValue: state.customEnergyValue });
         renderUI();
       } else if (btn.id === 'btn-rescan-chat') {
         document.querySelectorAll('p[data-testid="chat-msg"], div[data-testid="pm-bubble"]').forEach((m) => {
@@ -4592,7 +4263,6 @@
       } else if (btn.id === 'btn-dock-left') {
         clampPanelPosition(16, 72);
         savePrefs({ panelPos });
-        announce('Panel diletakkan di sisi kiri');
       } else if (btn.id === 'btn-dock-right') {
         panelPos = null;
         savePrefs({ panelPos: null });
@@ -4600,14 +4270,12 @@
         panel.style.top = 'auto';
         panel.style.right = '16px';
         panel.style.bottom = '76px';
-        announce('Panel dikembalikan ke kanan bawah');
       } else if (btn.id === 'btn-copy-summary') {
         const snap = buildSnapshot();
-        const text = buildCopySummary(snap);
-        navigator.clipboard?.writeText(text).then(
+        navigator.clipboard?.writeText(buildCopySummary(snap)).then(
           () => {
             btn.textContent = '✓ Tersalin';
-            setTimeout(() => { btn.textContent = 'Salin Ringkasan'; }, 1600);
+            setTimeout(() => { btn.textContent = 'Salin Laporan'; }, 1600);
           },
           () => {}
         );
@@ -4633,15 +4301,19 @@
 
     launcherDot.classList.toggle('warn', !s.hasData || s.workEnergyToday > s.threshold);
     if (s.hasData) {
-      const useChain = s.econ.integrated.profitPer1E > s.econ.raw.profitPer1E && s.mfgRate;
-      const bestP = useChain ? s.econ.integrated.profitPer1E : s.econ.raw.profitPer1E;
-      const bestMgn = useChain ? s.econ.integrated.marginPct : s.econ.raw.marginPct;
-      launcherMeta.textContent = `Sisa ${fmtInt(s.remainToThreshold)}E · ⚔️ ${fmtInt(s.combat.weapons[0].mean)} · ${fmtSignedGold(bestP, 3)}/ED (${fmtDec(bestMgn, 0)}%)`;
+      const bestMgn = s.econ.bestPrimary === 'INTEGRATED' ? s.econ.integrated.marginPct : s.econ.raw.marginPct;
+      launcherMeta.textContent = `Sisa ${fmtInt(s.remainToThreshold)} energi · Margin ${fmtDec(bestMgn, 0)}%`;
     } else {
-      launcherMeta.textContent = 'Klik untuk Sync Live';
+      launcherMeta.textContent = 'Klik untuk buka';
     }
 
     if (!state.open) return;
+
+    // Remember which <details class="fold"> elements are open so typing inside them doesn't collapse them
+    const openFolds = [];
+    body.querySelectorAll('details.fold').forEach((d, idx) => {
+      if (d.open) openFolds.push(idx);
+    });
 
     const prevScroll = body.scrollTop;
     const activeEl = shadowRoot.activeElement;
@@ -4651,10 +4323,10 @@
 
     hdrTitle.textContent = s.hasData ? `Parlamentum Helper · ${s.me.name || 'Akun'}` : 'Parlamentum Helper';
     hdrSub.textContent = s.hasData
-      ? `Lv ${s.level} · STR ${s.strength} · ECO ${s.economySkill} · EDU ${s.education} · ${fmtGold(s.liveGold)}`
-      : 'Menunggu sinkronisasi API live…';
+      ? `Level ${s.level} · Kekuatan ${s.strength} · Ekonomi ${s.economySkill} · ${fmtEmas(s.liveGold, 0)}`
+      : 'Menghubungkan data live…';
     btnSync.disabled = state.syncing;
-    btnSync.textContent = state.syncing ? '… Sync' : '↻ Sync';
+    btnSync.textContent = state.syncing ? 'Memuat…' : '↻ Perbarui';
 
     shadowRoot.querySelectorAll('.tab-btn').forEach((btn) => {
       btn.setAttribute('aria-selected', btn.dataset.tab === state.activeTab ? 'true' : 'false');
@@ -4662,26 +4334,28 @@
 
     const errBanner = state.lastError ? `<div class="callout bad">${esc(state.lastError)}</div>` : '';
     const ovBanner = s.hasOverride
-      ? `<div class="callout"><strong>Mode Simulasi Aktif:</strong> sebagian angka di-override manual (buka tab ⚙️ Sim untuk reset ke Live).</div>`
+      ? `<div class="callout"><strong>Mode Simulasi Aktif:</strong> sebagian angka diubah manual (buka tab Terjemah → Pengaturan untuk reset ke asli).</div>`
       : '';
 
     let contentHtml = '';
     if (state.activeTab === 'prod') contentHtml = renderProdTab(s);
     else if (state.activeTab === 'profit') contentHtml = renderProfitTab(s);
-    else if (state.activeTab === 'ops') contentHtml = renderFactoryOpsTab(s);
     else if (state.activeTab === 'combat') contentHtml = renderCombatTab(s);
-    else if (state.activeTab === 'chat') contentHtml = renderChatTab();
-    else contentHtml = renderSettingsTab(s);
+    else contentHtml = renderChatTab(s);
 
     body.innerHTML = errBanner + ovBanner + contentHtml;
+
+    body.querySelectorAll('details.fold').forEach((d, idx) => {
+      if (openFolds.includes(idx)) d.open = true;
+    });
     body.scrollTop = prevScroll;
     updateLiveTimerStrip();
 
     if (state.lastSyncAt) {
       const t = new Date(state.lastSyncAt);
-      footStatus.textContent = `Live ${t.toTimeString().slice(0, 8)} · Read-only`;
+      footStatus.textContent = `Diperbarui ${t.toTimeString().slice(0, 8)} · Aman (hanya baca)`;
     } else {
-      footStatus.textContent = 'Belum tersinkronisasi · Klik ↻ Sync';
+      footStatus.textContent = 'Klik ↻ Perbarui untuk memuat data';
     }
 
     if (activeId || activeOv) {
