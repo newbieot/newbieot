@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Parlamentum Helper — Hitung Hasil, Untung, Serangan & Terjemah Chat
 // @namespace    https://posnew.com/tools
-// @version      1.6.1
+// @version      1.6.2
 // @description  Alat bantu real-time untuk Parlamentum.org (Bahasa Indonesia simpel & jelas): hitung hasil Besi & Senjata T1 dari Minuman Energi (termasuk lembur 12.500+), kalkulator untung Emas & margin setelah pajak negara + saran harga jual, analisis untung/rugi pegawai pabrik, kalkulator serangan, jam selesai latihan WIB, terjemahan 1-klik baca & tulis artikel pers (Alt+T), terjemahan chat & DM (/messages), serta tombol Sembunyikan/Recall tampilan translate.
 // @author       Ikhsan Radiansyah (PosNew Hub)
 // @match        https://parlamentum.org/*
@@ -1465,7 +1465,7 @@
   pageWin.__PARLAMENTUM_HELPER_LOADED__ = true;
 
   const Core = (typeof globalThis !== 'undefined' && globalThis.ParlamentumHelperCore) || window.ParlamentumHelperCore;
-  const VERSION = '1.6.1';
+  const VERSION = '1.6.2';
   const STORAGE_KEY = 'parlamentum_helper_prefs_v1';
   const HEADERS_KEY = 'parlamentum_helper_auth_hdrs_v2';
   const TR_CACHE_KEY = 'parlamentum_helper_tr_cache_v1';
@@ -1830,6 +1830,7 @@
   let shadowRoot = null;
   let announceEl = null;
   let panelPos = prefs.panelPos || null;
+  let launcherPos = prefs.launcherPos || null;
 
   function scheduleRender() {
     if (renderScheduled) return;
@@ -4183,8 +4184,8 @@
     #launcher-wrap {
       pointer-events: none;
       position: fixed;
-      right: 12px;
-      bottom: 58px;
+      right: 164px;
+      bottom: 14px;
       display: inline-flex;
       align-items: center;
       gap: 5px;
@@ -4195,21 +4196,24 @@
       align-items: center;
       justify-content: center;
       gap: 5px;
-      height: 26px;
+      height: 28px;
       padding: 0 9px;
       border-radius: 999px;
       border: 1px solid rgba(245, 158, 11, 0.42);
-      background: rgba(11, 18, 32, 0.88);
+      background: rgba(11, 18, 32, 0.9);
       backdrop-filter: blur(6px);
       color: #e2e8f0;
       font: 700 11px/1 Inter, system-ui, sans-serif;
       cursor: pointer;
-      opacity: 0.78;
-      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+      touch-action: none;
+      -webkit-user-select: none;
+      user-select: none;
+      opacity: 0.82;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.42);
       transition: opacity .15s ease, transform .15s ease, border-color .15s ease;
     }
     #btn-recall-tr {
-      width: 26px;
+      width: 28px;
       padding: 0;
       border-color: rgba(56, 189, 248, 0.48);
       color: #7dd3fc;
@@ -5243,6 +5247,28 @@
     clampPanelPosition(panelPos.left, panelPos.top);
   }
 
+  function clampLauncherPosition(left, top) {
+    if (!shadowRoot) return;
+    const wrap = shadowRoot.getElementById('launcher-wrap');
+    if (!wrap) return;
+    const w = wrap.offsetWidth || 104;
+    const h = wrap.offsetHeight || 28;
+    const maxL = Math.max(8, window.innerWidth - w - 8);
+    const maxT = Math.max(8, window.innerHeight - h - 8);
+    const clampedL = Math.max(8, Math.min(left, maxL));
+    const clampedT = Math.max(8, Math.min(top, maxT));
+    wrap.style.left = `${clampedL}px`;
+    wrap.style.top = `${clampedT}px`;
+    wrap.style.right = 'auto';
+    wrap.style.bottom = 'auto';
+    launcherPos = { left: clampedL, top: clampedT };
+  }
+
+  function applySavedLauncherPos() {
+    if (!shadowRoot || !launcherPos) return;
+    clampLauncherPosition(launcherPos.left, launcherPos.top);
+  }
+
   function announce(msg) {
     if (!announceEl) return;
     announceEl.textContent = msg;
@@ -5356,12 +5382,40 @@
   }
 
   function bindShellEvents() {
+    const launcherWrap = shadowRoot.getElementById('launcher-wrap');
     const launcher = shadowRoot.getElementById('launcher');
     const recallTrBtn = shadowRoot.getElementById('btn-recall-tr');
     const panel = shadowRoot.getElementById('panel');
     const btnClose = shadowRoot.getElementById('btn-close');
     const btnSync = shadowRoot.getElementById('btn-sync');
     const handle = shadowRoot.getElementById('drag-handle');
+
+    // Make the compact floating launcher draggable too (drag > 5px moves it; short click opens panel)
+    let lDragStartX = 0;
+    let lDragStartY = 0;
+    let lOffX = 0;
+    let lOffY = 0;
+    let lMoved = false;
+
+    launcher.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      const rect = launcherWrap.getBoundingClientRect();
+      lDragStartX = e.clientX;
+      lDragStartY = e.clientY;
+      lOffX = e.clientX - rect.left;
+      lOffY = e.clientY - rect.top;
+      lMoved = false;
+      launcher.setPointerCapture(e.pointerId);
+    });
+    launcher.addEventListener('pointermove', (e) => {
+      if (!launcher.hasPointerCapture(e.pointerId)) return;
+      if (!lMoved && Math.hypot(e.clientX - lDragStartX, e.clientY - lDragStartY) < 5) return;
+      lMoved = true;
+      clampLauncherPosition(e.clientX - lOffX, e.clientY - lOffY);
+    });
+    launcher.addEventListener('lostpointercapture', () => {
+      if (lMoved && launcherPos) savePrefs({ launcherPos });
+    });
 
     recallTrBtn.addEventListener('click', () => setTranslateUiHidden(false));
 
@@ -5377,6 +5431,10 @@
     }
 
     launcher.addEventListener('click', () => {
+      if (lMoved) {
+        lMoved = false;
+        return;
+      }
       state.open = true;
       savePrefs({ open: true });
       renderUI();
@@ -5445,6 +5503,7 @@
 
     window.addEventListener('resize', () => {
       if (state.open && panelPos) clampPanelPosition(panelPos.left, panelPos.top);
+      if (launcherPos) clampLauncherPosition(launcherPos.left, launcherPos.top);
     });
 
     const body = shadowRoot.getElementById('panel-body');
@@ -5660,11 +5719,19 @@
         savePrefs({ panelPos });
       } else if (btn.id === 'btn-dock-right') {
         panelPos = null;
-        savePrefs({ panelPos: null });
+        launcherPos = null;
+        savePrefs({ panelPos: null, launcherPos: null });
         panel.style.left = 'auto';
         panel.style.top = 'auto';
         panel.style.right = '16px';
         panel.style.bottom = '76px';
+        const lWrap = shadowRoot.getElementById('launcher-wrap');
+        if (lWrap) {
+          lWrap.style.left = 'auto';
+          lWrap.style.top = 'auto';
+          lWrap.style.right = '164px';
+          lWrap.style.bottom = '14px';
+        }
       } else if (btn.id === 'btn-copy-summary') {
         const snap = buildSnapshot();
         navigator.clipboard?.writeText(buildCopySummary(snap)).then(
@@ -5698,9 +5765,9 @@
     launcherDot.classList.toggle('warn', !s.hasData || s.workEnergyToday > s.threshold);
     if (s.hasData) {
       const bestMgn = s.econ.bestPrimary === 'INTEGRATED' ? s.econ.integrated.marginPct : s.econ.raw.marginPct;
-      launcher.title = `Buka Parlamentum Helper · Sisa ${fmtInt(s.remainToThreshold)} energi · Margin ${fmtDec(bestMgn, 0)}%`;
+      launcher.title = `Parlamentum Helper (tahan & geser untuk pindah posisi) · Sisa ${fmtInt(s.remainToThreshold)} energi · Margin ${fmtDec(bestMgn, 0)}%`;
     } else {
-      launcher.title = 'Buka Parlamentum Helper';
+      launcher.title = 'Parlamentum Helper (tahan & geser untuk pindah posisi)';
     }
 
     if (!state.open) return;
@@ -5785,6 +5852,7 @@
   function boot() {
     mountUI();
     applySavedPanelPos();
+    applySavedLauncherPos();
     setupAutoRefresh();
     startChatObserver();
     setTimeout(() => {
