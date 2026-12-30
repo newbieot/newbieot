@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Parlamentum Helper — Hitung Hasil, Untung, Serangan & Terjemah Chat
 // @namespace    https://posnew.com/tools
-// @version      1.11.0
+// @version      1.12.0
 // @description  Edisi Loki_NEL untuk Besi dan Senjata T1. Laba, batas upah 7 hari, pajak negara, antrean pasar, latihan WIB, serangan dan terjemahan.
 // @author       Ikhsan Radiansyah (PosNew Hub)
 // @match        https://parlamentum.org/*
@@ -63,7 +63,7 @@
     URANIUM_RAW: 'Uranium Mentah',
     DIAMOND_RAW: 'Berlian Mentah',
     WEAPON: 'Senjata',
-    FOOD: 'Makanan',
+    FOOD: 'Roti',
     TICKET: 'Tiket',
     SHIP: 'Kapal',
     DRONE: 'Drone',
@@ -1904,6 +1904,45 @@
     return rate == null ? NaN : order.priceGold * (1 + rate);
   }
 
+  function chooseSale(econ, rawQueue, mfgQueue) {
+    const preferred = econ.bestPrimary;
+    if (!['RAW_DIRECT', 'INTEGRATED'].includes(preferred) || !econ.overtimeGuard.hasBothChains) return preferred;
+    const rawFirst = preferred === 'RAW_DIRECT';
+    const slow = rawFirst ? rawQueue.hours : mfgQueue.hours;
+    const fast = rawFirst ? mfgQueue.hours : rawQueue.hours;
+    const alternative = rawFirst ? econ.integrated : econ.raw;
+    const best = rawFirst ? econ.raw : econ.integrated;
+    if (Number.isFinite(slow) && Number.isFinite(fast) && slow >= 6 && fast <= slow / 2 &&
+        alternative.marginPct >= 20 && alternative.profitPer1E >= best.profitPer1E * 0.8) {
+      return rawFirst ? 'INTEGRATED' : 'RAW_DIRECT';
+    }
+    return preferred;
+  }
+
+  // One buyer ticket, sender pays both notary fees. No market tax on the contract.
+  function contractBudget({qty, perOutput, salePrice, exportRate, craftCost, fee, ticket, offer}) {
+    if (!Number.isSafeInteger(qty) || qty < perOutput || !(salePrice > 0) || !(ticket > 0) ||
+        ![perOutput, salePrice, exportRate, craftCost, fee, ticket].every(n => Number.isFinite(n) && n >= 0)
+        || perOutput < 1 || exportRate > 1) return null;
+    const units = Math.floor(qty / perOutput);
+    const net = calcGlobalSellProceeds(units, salePrice, exportRate).netGold;
+    const energy = units * craftCost;
+    const overhead = fee + ticket + energy;
+    const maximum = floorCent(net * 0.8 - overhead);
+    const payment = Number.isFinite(offer) && offer > 0 ? ceilCent(offer * qty) : maximum;
+    const profit = net - payment - overhead;
+    return { units, leftover: qty - units * perOutput, net, energy, maximum, payment,
+      unitLimit: Math.floor(maximum * 10000 / qty + 1e-9) / 10000,
+      profit, margin: net > 0 ? profit / net : -Infinity };
+  }
+
+  function parseContractQuote(ticketText, totalText) {
+    const tier = ticketText.match(/\bT[1-5]\b/i)?.[0].toUpperCase();
+    const distance = ticketText.match(/[\d., ]+\s*km/i)?.[0].trim();
+    const fee = Number(totalText.match(/\d+/)?.[0]);
+    return tier && distance && Number.isFinite(fee) ? { tier, distance, fee } : null;
+  }
+
   function calcMarketQueueStrategy(book, country, listings = [], sellerId) {
     const orders = (book.orders || []).map(o => ({ ...o, cost: landedPrice(o, country) }));
     const known = orders.length > 0 && orders.every(o => Number.isFinite(o.cost));
@@ -1992,6 +2031,7 @@
     calcTrainingDurationSec,
     calcTrainingSleepPlan,
     clampToWakeTimeIfSleeping,
+    chooseSale, contractBudget, parseContractQuote,
     factoryInputCost,
     playerCountry,
     landedPrice,
@@ -2011,7 +2051,7 @@
   pageWin.__PARLAMENTUM_HELPER_LOADED__ = true;
 
   const Core = (typeof globalThis !== 'undefined' && globalThis.ParlamentumHelperCore) || window.ParlamentumHelperCore;
-  const VERSION = '1.11.0';
+  const VERSION = '1.12.0';
   const STORAGE_KEY = 'parlamentum_helper_prefs_v1';
   const HEADERS_KEY = 'parlamentum_helper_auth_hdrs_v2';
   const TR_CACHE_KEY = 'parlamentum_helper_tr_cache_v1';
@@ -3988,7 +4028,93 @@
   }
 
 
+  // Use the game's own player search and binding quote. Never submit or edit the offer.
+  function isContractFactory(c) {
+    return (c.produces === 'WEAPON' && c.tier === 'T1') || (c.produces === 'FOOD' && c.tier === 'T5');
+  }
+
+  function updateContractDraft(s) {
+    const form = document.querySelector('[data-testid="contract-composer"]');
+    const sides = form?.querySelector('[data-testid="composer-sides"]');
+    if (!sides || !s) return;
+    let host = form.querySelector('#ph-contract');
+    if (!host) {
+      host = document.createElement('div');
+      host.id = 'ph-contract';
+      const root = host.attachShadow({ mode: 'open' });
+      root.innerHTML = `<style>${STYLES}
+        .box{border-block:1px solid var(--line);padding:12px 0;margin:8px 0}
+        .field{flex:1 1 110px} .row{margin:8px 0} input,select{font-size:16px}
+      </style><div class="box">
+        <strong>Beli bahan · margin minimal 20%</strong>
+        <div class="row">
+          <div class="field"><label for="route">Tujuan</label><select id="route"></select></div>
+          ${numberField('qty','Jumlah bahan',10000)}
+          ${numberField('offer','Harga / unit (opsional)','',0.0001)}
+        </div><div id="result" aria-live="polite"></div></div>`;
+      root.addEventListener('input', () => updateContractDraft(lastSnapshot));
+      root.addEventListener('keydown', e => { if (e.key === 'Enter') e.preventDefault(); });
+      sides.before(host);
+    }
+    const root = host.shadowRoot;
+    const route = root.getElementById('route');
+    const html = s.contractFactories.map(f =>
+      `<option value="${esc(f.id)}">${esc(f.label)}</option>`).join('');
+    if (route.dataset.options !== html) {
+      const previous = route.value;
+      route.innerHTML = html;
+      route.dataset.options = html;
+      if (s.contractFactories.some(f => f.id === previous)) route.value = previous;
+    }
+    const result = root.getElementById('result');
+    const factory = s.contractFactories.find(f => f.id === route.value);
+    if (!factory) {
+      result.textContent = 'Menunggu pabrik Senjata T1 atau Roti T5. Tekan Perbarui di Helper.';
+      return;
+    }
+    const text = id => form.querySelector(`[data-testid="${id}"]`)?.innerText || '';
+    const player = form.querySelector('[data-testid="composer-to"] > span')?.innerText.trim();
+    const quote = Core.parseContractQuote(text('quote-ticket'), text('quote-total'));
+    if (!player || !quote) {
+      result.textContent = 'Cari dan pilih penjual di atas untuk melihat ongkos dan batas harga.';
+      return;
+    }
+    const {tier, distance, fee} = quote;
+    const ticketBook = state.globalBook['TICKET:' + tier];
+    const ticket = Core.calcMarketQueueStrategy(ticketBook || {}, s.taxes.country, [], s.me.id).buyPrice;
+    const qty = root.getElementById('qty').valueAsNumber;
+    const offer = root.getElementById('offer').valueAsNumber;
+    const {perOutput, salePrice, craftCost} = factory;
+    const budget = Core.contractBudget({qty, perOutput, salePrice, exportRate:s.taxes.displayExport,
+      craftCost, fee, ticket, offer});
+    const header = pair(factory.name, `${factory.region} · Lv ${factory.level}`) +
+      pair('Resep', `${perOutput} ${factory.raw} / ${factory.product}`) +
+      pair(player + ' · ' + distance, 'Notaris ' + fmtEmas(fee)) +
+      pair('1 tiket ' + tier + ' untukmu', fmtEmas(ticket, 4));
+    let note = '';
+    if (s.hasOverride) note = 'Matikan simulasi di Helper untuk memakai harga dan kemampuan asli.';
+    else if (!Number.isSafeInteger(qty) || qty < perOutput) note = 'Masukkan jumlah bulat minimal ' + perOutput + ' unit.';
+    else if (offer <= 0) note = 'Isi harga positif atau kosongkan untuk menghitung batas.';
+    else if (!budget) note = 'Harga jual, tiket atau pajak belum tersedia. Tekan Perbarui di Helper.';
+    else if (!budget.maximum) note = 'Biaya sudah terlalu besar untuk margin 20%. Coba jumlah lebih besar.';
+    if (note) {
+      result.innerHTML = header + `<div class="tiny">${esc(note)}</div>`;
+      return;
+    }
+    const b = budget;
+    const ok = b.payment <= b.maximum;
+    result.innerHTML = header +
+      pair('Batas bayar ke penjual', fmtEmas(b.maximum), 'gold') +
+      pair('Maks. per bahan', fmtEmas(b.unitLimit, 4), 'gold') +
+      pair('Emas keluar termasuk notaris', fmtEmas(b.payment + fee)) +
+      pair('Jual ' + fmtInt(b.units) + ' × ' + fmtDec(salePrice), fmtEmas(b.net) + ' bersih') +
+      pair('Biaya energi olahan', fmtEmas(b.energy)) +
+      pair(ok ? 'Laba estimasi' : 'Di bawah target', fmtSignedEmas(b.profit) + ' · ' + fmtPct(b.margin, 2), ok ? 'pos' : 'neg') +
+      `<div class="tiny">${offer > 0 ? 'Memakai harga tawaran.' : 'Dihitung pada batas total.'} Kamu pengirim. Tiket dihitung senilai harga beli. Efisiensi penuh. ${b.leftover ? fmtInt(b.leftover) + ' sisa bahan belum dinilai.' : ''}</div>`;
+  }
+
   function scanChatDomNow() {
+    if (location.pathname.startsWith('/contracts')) updateContractDraft(lastSnapshot);
     if (!document.body) return;
     injectChatPageStyles();
     applyTranslateUiVisibility();
@@ -4189,7 +4315,8 @@
         const citizenId = me.citizenStateId || me.citizenState?.id;
         if (citizenId) statesToFetch.add(citizenId);
       }
-      const { rawCompany, mfgCompany } = resolveSelectedCompanies();
+      const { rawCompany, mfgCompany, mfgList } = resolveSelectedCompanies();
+      for (const c of mfgList.filter(isContractFactory)) queueRegion(c.regionId, c.region);
       if (rawCompany) queueRegion(rawCompany.regionId, rawCompany.region);
       if (mfgCompany) queueRegion(mfgCompany.regionId, mfgCompany.region);
       const extraCompanies = state.companies.filter(c => c.id === pageCompanyId() || c.id === state.selectedWorkforceCompanyId);
@@ -4415,6 +4542,23 @@
 
     const rawRate = rateForCompany(rawCompany, rawRegion, rawStateDetail, ov.rawLevel);
     const mfgRate = rateForCompany(mfgCompany, mfgRegion, mfgStateDetail, ov.mfgLevel);
+
+    // Price each factory independently of the production tab's current selection.
+    const contractFactories = mfgList.filter(isContractFactory).map(c => {
+      const region = getRegionDetailForId(c.regionId) || c.region;
+      const detail = state.stateDetails[region?.state?.id || region?.stateId];
+      const rate = rateForCompany(c, region, detail?.state || detail || region?.state || {}, '');
+      const recipe = Core.getRawInputForProduct(c.produces, c.tier);
+      const raw = Core.itemDisplayName(recipe.rawItem);
+      const product = Core.itemDisplayName(c.produces, c.tier);
+      return {
+        id: c.id, name: c.name, region: rate.regionName, level: rate.compLevel, raw, product,
+        label: `${raw} → ${product} · ${rate.regionName} · Lv ${rate.compLevel} · ${c.name}`,
+        perOutput: recipe.unitsPerOutput,
+        salePrice: state.globalBook[`${c.produces}:${c.tier}`]?.bestAsk,
+        craftCost: rate.estNetPer1E > 0 ? state.edCostGold / rate.estNetPer1E : NaN
+      };
+    });
 
     const rawItemType = String(
       rawCompany?.produces ||
@@ -4698,6 +4842,11 @@
       return Core.calcMarketQueueStrategy(book, country, mine, me.id);
     }
 
+    const rawQueue = queueFor(rawSlotKey, rawBook);
+    const mfgQueue = queueFor(mfgSlotKey, mfgBook);
+    econ.profitLeader = econ.bestPrimary;
+    econ.bestPrimary = Core.chooseSale(econ, rawQueue, mfgQueue);
+
     const hasOverride = Object.entries(ov).some(([k, v]) =>
       k === 'isPremium' || k === 'combatNationalism' ? v !== 'auto' : v !== ''
     );
@@ -4728,8 +4877,7 @@
       trainOptions,
       nextTrainChoice,
       advisor,
-      rawQueue: queueFor(rawSlotKey, rawBook),
-      mfgQueue: queueFor(mfgSlotKey, mfgBook),
+      rawQueue, mfgQueue, contractFactories,
       rawList,
       mfgList,
       rawCompany,
@@ -5129,6 +5277,10 @@
     const title = process ? `Olah jadi ${product}` : `Jual ${raw}`;
     if (!s.chainCompatible) return [title, 'Hanya bahan baku yang dihitung. Pilih pabrik olahan yang sesuai untuk membandingkan.'];
     const gap = Math.abs(integrated.deltaVsRawPer1E * 1000);
+    if (bestPrimary !== s.econ.profitLeader) {
+      const [fast, slow] = process ? [s.mfgQueue, s.rawQueue] : [s.rawQueue, s.mfgQueue];
+      return [title, `Antrean ${fmtWaitHrs(fast.hours)} vs ${fmtWaitHrs(slow.hours)}. Lebih cepat cair dengan laba ${fmtEmas(gap)} lebih rendah per 1.000 energi.`];
+    }
     return [title, gap < 0.005 ? 'Laba setara. Jual langsung menghemat satu tahap.'
       : `Lebih untung ${fmtEmas(gap)} per 1.000 energi dibanding ${process ? 'menjual ' + raw : 'mengolah menjadi ' + product}.`];
   }
@@ -5169,7 +5321,8 @@
         <div class="tiny">Ekspor ${fmtPct(tx.displayExport, 2)} · Produksi bahan ${fmtPct(tx.displayProduction, 2)} · Tarif impor mengikuti kewarganegaraan.</div>
       </div>
       <div class="card">
-        <strong>Antrean pasar</strong>
+        <div class="card-hd"><strong>Antrean pasar</strong>
+          <button id="ph-open-contract">Beli via kontrak · 20%</button></div>
         <table><thead><tr><th>Produk</th><th class="r">Unit terdepan</th><th class="r">Terjual 24 j</th><th class="r">Waktu</th></tr></thead>
           <tbody>${s.rawRate ? queueRow(rawName, s.rawQueue) : ''}${s.mfgRate ? queueRow(product, s.mfgQueue) : ''}</tbody></table>
         <div class="tiny">Waktu untuk menyerap stok termurah dari negaramu, berdasarkan volume global 24 jam. Urutan mengikuti harga setelah pajak dan pembebasan per penawaran.</div>
@@ -6065,7 +6218,15 @@
     body.addEventListener('click', (e) => {
       const btn = e.target.closest('button');
       if (!btn) return;
-      if (btn.dataset.presetEnergy) {
+      if (btn.id === 'ph-open-contract') {
+        btnClose.click();
+        const search = document.querySelector('[data-testid="composer-search"]');
+        const target = search || document.querySelector('#ph-contract');
+        if (target) {
+          target.scrollIntoView({ block: 'center' });
+          search?.focus();
+        } else location.assign('/contracts?box=compose');
+      } else if (btn.dataset.presetEnergy) {
         state.customEnergyValue = Core.toNum(btn.dataset.presetEnergy, 12500);
         savePrefs({ customEnergyValue: state.customEnergyValue });
         renderUI();
@@ -6198,6 +6359,7 @@
     if (!shadowRoot) return;
     const s = lastSnapshot = buildSnapshot();
     updateWorkforcePage(s);
+    if (location.pathname.startsWith('/contracts')) updateContractDraft(s);
     const launcher = shadowRoot.getElementById('launcher');
     const recallTrBtn = shadowRoot.getElementById('btn-recall-tr');
     const launcherDot = shadowRoot.getElementById('launcher-dot');
