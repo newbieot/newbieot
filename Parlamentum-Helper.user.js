@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Parlamentum Helper — Hitung Hasil, Untung, Serangan & Terjemah Chat
 // @namespace    https://posnew.com/tools
-// @version      1.12.0
+// @version      1.12.1
 // @description  Edisi Loki_NEL untuk Besi dan Senjata T1. Laba, batas upah 7 hari, pajak negara, antrean pasar, latihan WIB, serangan dan terjemahan.
 // @author       Ikhsan Radiansyah (PosNew Hub)
 // @match        https://parlamentum.org/*
@@ -1920,7 +1920,8 @@
   }
 
   // One buyer ticket, sender pays both notary fees. No market tax on the contract.
-  function contractBudget({qty, perOutput, salePrice, exportRate, craftCost, fee, ticket, offer}) {
+  function contractBudget({qty, perOutput, salePrice, exportRate, craftCost, fee, ticket, offer, targetPct = 10}) {
+    if (!Number.isInteger(targetPct) || targetPct < 0 || targetPct > 50) return null;
     if (!Number.isSafeInteger(qty) || qty < perOutput || !(salePrice > 0) || !(ticket > 0) ||
         ![perOutput, salePrice, exportRate, craftCost, fee, ticket].every(n => Number.isFinite(n) && n >= 0)
         || perOutput < 1 || exportRate > 1) return null;
@@ -1928,7 +1929,7 @@
     const net = calcGlobalSellProceeds(units, salePrice, exportRate).netGold;
     const energy = units * craftCost;
     const overhead = fee + ticket + energy;
-    const maximum = floorCent(net * 0.8 - overhead);
+    const maximum = floorCent(net * (100 - targetPct) / 100 - overhead);
     const payment = Number.isFinite(offer) && offer > 0 ? ceilCent(offer * qty) : maximum;
     const profit = net - payment - overhead;
     return { units, leftover: qty - units * perOutput, net, energy, maximum, payment,
@@ -2051,7 +2052,7 @@
   pageWin.__PARLAMENTUM_HELPER_LOADED__ = true;
 
   const Core = (typeof globalThis !== 'undefined' && globalThis.ParlamentumHelperCore) || window.ParlamentumHelperCore;
-  const VERSION = '1.12.0';
+  const VERSION = '1.12.1';
   const STORAGE_KEY = 'parlamentum_helper_prefs_v1';
   const HEADERS_KEY = 'parlamentum_helper_auth_hdrs_v2';
   const TR_CACHE_KEY = 'parlamentum_helper_tr_cache_v1';
@@ -4045,19 +4046,35 @@
       root.innerHTML = `<style>${STYLES}
         .box{border-block:1px solid var(--line);padding:12px 0;margin:8px 0}
         .field{flex:1 1 110px} .row{margin:8px 0} input,select{font-size:16px}
+        .target{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+        #target{flex:1 1 120px;height:44px;min-width:90px;margin:0;padding:0;accent-color:var(--accent);cursor:pointer}
+        #pct{color:var(--accent);min-width:4ch;text-align:right;font-weight:700}
       </style><div class="box">
-        <strong>Beli bahan · margin minimal 20%</strong>
+        <strong>Beli bahan</strong>
         <div class="row">
           <div class="field"><label for="route">Tujuan</label><select id="route"></select></div>
           ${numberField('qty','Jumlah bahan',10000)}
           ${numberField('offer','Harga / unit (opsional)','',0.0001)}
-        </div><div id="result" aria-live="polite"></div></div>`;
+        </div>
+        <div class="target">
+          <label for="target">Margin minimal</label>
+          <input id="target" type="range" min="0" max="50" step="1" value="10">
+          <output id="pct" for="target"></output>
+        </div>
+        <div id="result" aria-live="polite"></div></div>`;
+      const slider = root.getElementById('target');
+      const saved = loadPrefs()?.contractMarginPct;
+      if (Number.isInteger(saved)) slider.valueAsNumber = saved;
+      slider.addEventListener('change', () => savePrefs({contractMarginPct: slider.valueAsNumber}));
       root.addEventListener('input', () => updateContractDraft(lastSnapshot));
       root.addEventListener('keydown', e => { if (e.key === 'Enter') e.preventDefault(); });
       sides.before(host);
     }
     const root = host.shadowRoot;
     const route = root.getElementById('route');
+    const targetPct = root.getElementById('target').valueAsNumber;
+    const pct = root.getElementById('pct');
+    if (pct.value !== targetPct + '%') pct.value = targetPct + '%';
     const html = s.contractFactories.map(f =>
       `<option value="${esc(f.id)}">${esc(f.label)}</option>`).join('');
     if (route.dataset.options !== html) {
@@ -4086,7 +4103,7 @@
     const offer = root.getElementById('offer').valueAsNumber;
     const {perOutput, salePrice, craftCost} = factory;
     const budget = Core.contractBudget({qty, perOutput, salePrice, exportRate:s.taxes.displayExport,
-      craftCost, fee, ticket, offer});
+      craftCost, fee, ticket, offer, targetPct});
     const header = pair(factory.name, `${factory.region} · Lv ${factory.level}`) +
       pair('Resep', `${perOutput} ${factory.raw} / ${factory.product}`) +
       pair(player + ' · ' + distance, 'Notaris ' + fmtEmas(fee)) +
@@ -4096,7 +4113,7 @@
     else if (!Number.isSafeInteger(qty) || qty < perOutput) note = 'Masukkan jumlah bulat minimal ' + perOutput + ' unit.';
     else if (offer <= 0) note = 'Isi harga positif atau kosongkan untuk menghitung batas.';
     else if (!budget) note = 'Harga jual, tiket atau pajak belum tersedia. Tekan Perbarui di Helper.';
-    else if (!budget.maximum) note = 'Biaya sudah terlalu besar untuk margin 20%. Coba jumlah lebih besar.';
+    else if (!budget.maximum) note = 'Biaya terlalu besar untuk margin ' + targetPct + '%. Coba tambah jumlah bahan.';
     if (note) {
       result.innerHTML = header + `<div class="tiny">${esc(note)}</div>`;
       return;
@@ -5322,7 +5339,7 @@
       </div>
       <div class="card">
         <div class="card-hd"><strong>Antrean pasar</strong>
-          <button id="ph-open-contract">Beli via kontrak · 20%</button></div>
+          <button id="ph-open-contract">Beli via kontrak</button></div>
         <table><thead><tr><th>Produk</th><th class="r">Unit terdepan</th><th class="r">Terjual 24 j</th><th class="r">Waktu</th></tr></thead>
           <tbody>${s.rawRate ? queueRow(rawName, s.rawQueue) : ''}${s.mfgRate ? queueRow(product, s.mfgQueue) : ''}</tbody></table>
         <div class="tiny">Waktu untuk menyerap stok termurah dari negaramu, berdasarkan volume global 24 jam. Urutan mengikuti harga setelah pajak dan pembebasan per penawaran.</div>
