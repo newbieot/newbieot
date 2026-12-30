@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Parlamentum Helper — Hitung Hasil, Untung, Serangan & Terjemah Chat
 // @namespace    https://posnew.com/tools
-// @version      1.12.1
+// @version      1.13.0
 // @description  Edisi Loki_NEL untuk Besi dan Senjata T1. Laba, batas upah 7 hari, pajak negara, antrean pasar, latihan WIB, serangan dan terjemahan.
 // @author       Ikhsan Radiansyah (PosNew Hub)
 // @match        https://parlamentum.org/*
@@ -942,7 +942,7 @@
       }
     }
 
-    const maxDrinkCyclesBeforeReset = Math.floor(secToReset / 600) + (secToEdReady === 0 ? 1 : 0);
+    const maxDrinkCyclesBeforeReset = Math.max(0, Math.ceil((secToReset - secToEdReady) / 600));
     return { secToReset, goldenActive, secToGolden, secToEdReady, maxDrinkCyclesBeforeReset };
   }
 
@@ -1558,13 +1558,83 @@
     };
   }
 
-  // Reserve cash for training and upgrades without making a second sale decision.
+  // Parlamentum Book /docs/id/convoys, new sites since Update 29.
+  const convoyRecipes = {
+    FIELD_HOSPITAL: ['Rumah Sakit Lapangan', 4,14,4,2,2,2,2],
+    FIELD_ACADEMY: ['Akademi Lapangan', 4,4,14,2,2,2,2],
+    MOBILE_WORKSHOP: ['Bengkel Bergerak', 2,1,4,4,14,3,2],
+    FORWARD_COMMAND: ['Komando Depan', 2,2,2,4,2,14,3]
+  };
+
+  function convoyBudget(levels, books, country, owner, ownOrders = []) {
+    const materials = ['WHEAT','COTTON','WOOD','IRON','COAL','COPPER','OIL'];
+    const sites = [];
+    for (const [type, [name, ...recipe]] of Object.entries(convoyRecipes)) {
+      const level = Number(levels[type]);
+      if (!Number.isInteger(level) || level < 1 || level > 10) continue;
+      sites.push({ type, name, level, fee: 3 * level ** 2, qty: recipe.map(n => n * level ** 2) });
+    }
+    const mine = new Set(ownOrders.map(o => o.id).filter(Boolean));
+    const rows = materials.map((key, i) => {
+      const item = key + '_RAW';
+      const qty = sites.reduce((n, site) => n + site.qty[i], 0);
+      const book = books[item + ':T1'] || books[item];
+      const offers = (book?.orders || []).filter(o => (!owner || o.sellerId !== owner) && !mine.has(o.id))
+        .map(o => ({ price: landedPrice(o, country), units: o.remaining }))
+        .filter(o => o.price > 0 && Number.isFinite(o.price) && o.units > 0)
+        .sort((a,b) => a.price - b.price);
+      let missing = qty, cost = 0;
+      for (const o of offers) {
+        if (!missing) break;
+        const take = Math.min(o.units, missing);
+        cost += ceilCent(take * o.price);
+        missing -= take;
+      }
+      return { item, qty, missing, cost: missing ? null : ceilCent(cost) };
+    }).filter(r => r.qty);
+    const fee = sites.reduce((n, site) => n + site.fee, 0);
+    const goods = rows.some(r => r.missing) ? null : ceilCent(rows.reduce((n,r) => n + r.cost, 0));
+    return { sites, rows, fee, goods, total: goods == null ? null : ceilCent(fee + goods) };
+  }
+
+  // One session covers at most six refills. Spend current energy first.
+  function drinkPlan({ stock, capacity, energy, spare, timers, affordable, regen = 1, limited = false }) {
+    let room = Math.floor(spare - energy);
+    let wait = timers.secToEdReady;
+    const slots = [];
+    while (wait < timers.secToReset && room > 0) {
+      const elapsed = slots.length ? 600 : wait;
+      const free = Math.min(capacity, Math.floor(elapsed * regen / 60));
+      room -= free;
+      const qty = Math.min(capacity - free, room);
+      if (qty <= 0) break;
+      slots.push({ wait, qty, partial: qty < capacity - free });
+      room -= qty;
+      wait += 600;
+    }
+    const need = slots.slice(0,6).reduce((n, s) => n + s.qty, 0);
+    const target = limited ? slots[0]?.qty || 0 : need;
+    const buy = Math.min(Math.max(0, Math.floor(affordable || 0)), Math.max(0, target - stock));
+    let left = stock + buy;
+    let next = null, stopAt = null;
+    for (const slot of slots) {
+      if (slot.partial && left > slot.qty) { stopAt = slot.wait; break; }
+      if (left < slot.qty) { next = slot.wait; break; }
+      left -= slot.qty;
+    }
+
+    return { buy, need, next, stopAt, first: slots[0]?.qty || 0, use: Math.min(stock + buy, slots[0]?.qty || 0),
+      limited, short: stock + buy < target };
+  }
+
+  // Protect reserves before allocating liquid gold.
   function calcCashflowPricingAdvisor(opts) {
     const reserve = opts.includeFactoryUpgrade ? opts.rawUpgradeStatus?.goldReserveNow || 0 : 0;
-    const balance = opts.goldNow - opts.nextTrainCostGold - reserve;
+    const convoy = opts.convoy === undefined ? 0 : opts.convoy;
+    const balance = convoy == null ? null : Math.round((opts.goldNow - opts.nextTrainCostGold - reserve - convoy) * 100) / 100;
     return {
       reserve, balance,
-      safeEdBuyCount: opts.edCostGold > 0 ? Math.floor(Math.max(0, balance) / opts.edCostGold) : null,
+      safeEdBuyCount: balance != null && opts.edCostGold > 0 ? Math.floor(Math.max(0, balance) / opts.edCostGold + 1e-8) : null,
       listed: opts.activeListingsTotalGold,
       atBest: opts.activeListingsGoldAtBest,
       count: opts.activeListingsCount
@@ -2032,6 +2102,7 @@
     calcTrainingDurationSec,
     calcTrainingSleepPlan,
     clampToWakeTimeIfSleeping,
+    convoyRecipes, convoyBudget, drinkPlan,
     chooseSale, contractBudget, parseContractQuote,
     factoryInputCost,
     playerCountry,
@@ -2052,7 +2123,7 @@
   pageWin.__PARLAMENTUM_HELPER_LOADED__ = true;
 
   const Core = (typeof globalThis !== 'undefined' && globalThis.ParlamentumHelperCore) || window.ParlamentumHelperCore;
-  const VERSION = '1.12.1';
+  const VERSION = '1.13.0';
   const STORAGE_KEY = 'parlamentum_helper_prefs_v1';
   const HEADERS_KEY = 'parlamentum_helper_auth_hdrs_v2';
   const TR_CACHE_KEY = 'parlamentum_helper_tr_cache_v1';
@@ -2333,6 +2404,8 @@
     me: null,
     companies: [],
     convoy: null,
+    convoyLevels: { FIELD_HOSPITAL:10, FIELD_ACADEMY:10, MOBILE_WORKSHOP:10 },
+    drinkReadAt: 0,
     regionsList: [],
     regionsById: {},
     regionsBySlug: {},
@@ -4208,6 +4281,12 @@
   }
 
   function scrapeEnergyDrinksFromDom() {
+    const count = document.querySelector('[data-testid="use-drink"]')?.innerText.match(/[×x]\s*([\d.,]+)/i);
+    if (count) {
+      state.drinkReadAt = Date.now();
+      state.domScrapedDrinks = Number(count[1].replace(/\D/g, ''));
+      return state.domScrapedDrinks;
+    }
     try {
       const bodyText = document.body ? document.body.innerText || '' : '';
       const patterns = [
@@ -4302,6 +4381,9 @@
         apiGet('/api/market')
       ];
       const results = await Promise.allSettled(tasks);
+      for (const [index, key] of [[0,'me'],[4,'globalMarket'],[6,'globalMine']]) {
+        if (results[index]?.status === 'rejected') markEndpoint(key, false);
+      }
       const failedAuth = results.filter(
         (r) => r.status === 'rejected' && /HTTP 401|HTTP 403/.test(String(r.reason))
       );
@@ -4848,12 +4930,42 @@
       }
     }
 
+    const planAt = Date.now();
+    const fresh = key => state.endpointStatus[key]?.ok && planAt - state.endpointStatus[key].at < 180000;
+    const priceReady = Boolean(fresh('me') && fresh('globalMarket') && me.gold != null && me.energy != null);
+    const listingsKnown = Boolean(fresh('globalMine'));
+    const stockValue = state.companies.reduce((total, c) => {
+      if (!me.id || c.ownerId !== me.id || !(c.producedStock > 0)) return total;
+      const price = state.globalBook[c.produces + ':' + (c.tier || 'T1')]?.bestAsk;
+      if (!price) return total;
+      const locked = state.includeFactoryUpgrade && c.id === upgradeTargetCompany?.id &&
+        c.produces === rawUpgradeStatus?.burnItemType ? rawUpgradeStatus.burnRawUnits : 0;
+      return total + Core.calcGlobalSellProceeds(Math.max(0, c.producedStock - locked), price, effectiveExportTaxRate).netGold;
+    }, 0);
+    const convoyPlan = Core.convoyBudget(state.convoyLevels, state.globalBook, country, me.id, myActiveListings);
+    let firstSale = null;
+    for (const item of listingsKnown ? myActiveListings : []) {
+      const key = item.slotKey || item.itemType + ':' + (item.tier || 'T1');
+      const book = state.globalBook[key];
+      if (!book) continue;
+      const { hours } = Core.calcMarketQueueStrategy(book, country, [item], me.id).mine[0];
+      if (Number.isFinite(hours) && (!firstSale || hours < firstSale.hours))
+        firstSale = { hours, name: Core.itemDisplayName(item.itemType || key.split(':')[0], item.tier) };
+    }
+    const stockKnown = apiDrinks != null || ov.energyDrinks !== '' || state.drinkReadAt > planAt - 120000;
     const advisor = Core.calcCashflowPricingAdvisor({
-      goldNow: liveGold, nextTrainCostGold: nextTrainChoice.costGold, edCostGold: state.edCostGold,
+      convoy: priceReady ? convoyPlan.total : null,
+      goldNow: liveGold, nextTrainCostGold: nextTrainChoice.costGold, edCostGold: 0.1,
       activeListingsGoldAtBest, activeListingsTotalGold, activeListingsCount: myActiveListings.length,
       includeFactoryUpgrade: state.includeFactoryUpgrade, rawUpgradeStatus
     });
 
+    const freeCash = Math.max(0, advisor.balance || 0);
+    // Six refills at the World Bank rate of 0.10 gold per energy.
+    const limited = !listingsKnown || freeCash < energyMax * 6 * 0.1 || activeListingsTotalGold + stockValue > freeCash;
+    const drink = Core.drinkPlan({ stock: Math.floor(energyDrinks), capacity: energyMax, energy: liveEnergy,
+      spare: Math.max(0, conservativeStopE - workEnergyToday), timers, limited,
+      affordable: advisor.safeEdBuyCount, regen: (1 + convoy.fieldHospitalPct / 100) * (timers.goldenActive ? 2 : 1) });
     function queueFor(key, book) {
       const mine = myActiveListings.filter(o => (o.slotKey || `${o.itemType}:${o.tier || 'T1'}`) === key);
       return Core.calcMarketQueueStrategy(book, country, mine, me.id);
@@ -4893,7 +5005,7 @@
       trainingPlan,
       trainOptions,
       nextTrainChoice,
-      advisor,
+      advisor, convoyPlan, drink, planAt, stockKnown, firstSale, listingsKnown, priceReady, stockValue,
       rawQueue, mfgQueue, contractFactories,
       rawList,
       mfgList,
@@ -5089,6 +5201,56 @@
     </div>`;
   }
 
+  function renderConvoy(s) {
+    const c = s.convoyPlan;
+    const slots = [25,50,100].filter(n => s.level >= n).length + Number(s.isPremium);
+    return `<details class="fold"><summary>Konvoi · ${!c.sites.length ? 'Pilih level' : c.total == null ? 'Harga belum lengkap' : fmtEmas(c.total)}</summary>
+      ${c.sites.length > slots ? '<div class="tiny">Pilihan melebihi slot aktif. Anggaran mencakup semua pilihan.</div>' : ''}
+      ${c.sites.map(x => pair(x.name + ' Lv ' + x.level, fmtEmas(x.fee))).join('')}
+      ${c.sites.length ? pair('Buka lokasi',fmtEmas(c.fee)) + c.rows.map(r => pair(Core.itemDisplayName(r.item) + ' × ' + fmtInt(r.qty),
+        r.missing ? 'Kurang ' + fmtInt(r.missing) : fmtEmas(r.cost), r.missing ? 'warn' : '')).join('') +
+        pair('Bahan termasuk pajak impor', c.goods == null ? 'Belum lengkap' : fmtEmas(c.goods)) +
+        pair('Total satu siklus', c.total == null ? 'Perbarui harga' : fmtEmas(c.total), 'gold') +
+        (c.total != null ? pair('Setara per hari', fmtEmas(c.total / 7)) : '') : ''}
+      <div class="tiny">Cadangan bangun ulang untuk 7 hari aktif. Asumsi semua bahan dibeli sesuai stok penjual di pasar global. Bahan di gudang belum dikurangkan.</div>
+    </details>`;
+  }
+
+  function renderDrinkPlan(s) {
+    const a = s.advisor, p = s.drink;
+    const clock = sec => formatWibClock(s.planAt + sec * 1000);
+    const ready = s.timers.secToEdReady;
+    const blocked = !s.stockKnown ? 'Cek stok di Dashboard atau isi Stok minuman di simulasi.'
+      : !s.priceReady ? 'Tekan Perbarui untuk mengecek kas dan harga pasar.'
+      : s.convoyPlan.total == null ? 'Harga konvoi belum lengkap. Cek rincian di Laba.'
+      : state.edCostGold !== 0.1 ? 'Kembalikan biaya energi ke 0,10 di Laba untuk saran beli aktual.'
+      : s.econ.bestPrimary === 'UNKNOWN' ? 'Cek pabrik dan harga jual di Laba.'
+      : s.econ.bestPrimary === 'HOLD' ? 'Harga jual belum menutup biaya energi.'
+      : p.stopAt === ready ? 'Isi otomatis akan melewati batas margin. Simpan stok sampai reset ' + clock(s.timers.secToReset) + '.'
+      : !p.need ? 'Pakai energi gratis dulu. Cek lagi saat reset ' + clock(s.timers.secToReset) + '.'
+      : s.storage.rawShiftsUntilFull < 1 ? 'Pindahkan atau olah stok agar satu giliran muat.' : '';
+    const title = blocked ? 'Tunda pembelian' : p.buy ? 'Beli ' + fmtInt(p.buy) + ' minuman · ' + fmtEmas(p.buy / 10)
+      : p.short ? 'Tunggu kas masuk' : s.energyDrinks < p.need ? 'Pakai stok dulu' : 'Stok cukup untuk sesi ini';
+    const gap = Math.max(0, Math.max(0, p.first - s.energyDrinks) / 10 - a.balance);
+    const sale = s.firstSale;
+    const next = p.short && gap > 0.001 ? 'Perlu tambahan ' + fmtEmas(gap)
+      : p.next != null ? 'Cek lagi ' + (p.next ? clock(p.next) : 'sekarang') : 'Cek setelah reset ' + clock(s.timers.secToReset);
+    const safety = p.stopAt == null ? '' : ' Berhenti sebelum ' + clock(p.stopAt) + ' agar isi otomatis tidak melewati batas margin.';
+    return `<div class="card"><div class="eyebrow">Minuman · sesi 1 jam${s.hasOverride ? ' · simulasi' : ''}</div>
+      <strong class="gold">${esc(title)}</strong>
+      ${pair('Kas setelah cadangan', a.balance == null ? '—' : fmtEmas(a.balance), a.balance < 0 ? 'neg' : '')}
+      ${pair('Dagangan belum cair', s.listingsKnown ? fmtEmas(a.listed) : 'Belum terbaca')}
+      ${!blocked ? pair('Beli berikutnya', next) : ''}
+      ${s.stockValue > 0 && p.limited ? pair('Stok hasil pabrik', fmtEmas(s.stockValue)) : ''}
+      <div class="tiny">${esc(blocked || ((s.liveEnergy ? 'Kerja dulu dengan ' + fmtInt(s.liveEnergy) + ' energi. ' : '') +
+        (p.use ? 'Minum ' + (ready ? clock(ready) : 'saat siap') + ' (±' + fmtInt(p.use) + '), langsung kerja. Ulang tiap 10 menit selama margin ≥ ' + state.minOvertimeMarginPct + '%.' : 'Pakai energi gratis sambil menunggu kas.') + safety))}</div>
+      ${!blocked && p.limited && p.buy ? '<div class="tiny">Kas terbatas atau banyak modal di barang. Cukup beli untuk satu isi.</div>' : ''}
+      ${!blocked && p.short && gap > a.listed && s.listingsKnown ? pair('Masih kurang jika semua laku', fmtEmas(gap - a.listed), 'warn') : ''}
+      ${sale && (p.short || p.limited) ? pair('Antrean terpendek · ' + sale.name, sale.hours > 0 ? '±' + fmtDur(sale.hours * 3600) + ' sebelum giliran' : 'Di depan antrean') : ''}
+      <div class="tiny">${!blocked ? 'Estimasi tanpa roti, dengan pemulihan dasar dan bonus RS. ' : ''}${s.timers.goldenActive ? 'Jam emas aktif, utamakan energi gratis.' : ''}</div>
+      <button data-jump-tab="profit">Cek kas dan konvoi</button></div>`;
+  }
+
   function renderProdTab(s) {
     const { sims, storage, rawUpgradeStatus: up, rawUpgrade: gain } = s;
     const raw = Core.itemDisplayName(s.rawItemType);
@@ -5103,11 +5265,12 @@
         : `Lembur ${fmtInt(s.workEnergyToday - s.threshold)} energi`}</div>
       ${meter(s.workEnergyToday / s.threshold * 100)}
       <div class="pair tiny"><span>${fmtInt(s.workEnergyToday)} / ${fmtInt(s.threshold)} energi</span>
-        <span>Efisiensi ${fmtPct(s.curMarginalEff)} · ${fmtInt(s.energyDrinks)} minuman</span></div>
+        <span>Efisiensi ${fmtPct(s.curMarginalEff)} · ${s.stockKnown ? fmtInt(s.energyDrinks) : '—'} minuman</span></div>
       ${s.rawRate && s.econ.bestPrimary !== 'UNKNOWN' ? pair(`Sisa pada margin ≥ ${state.minOvertimeMarginPct}%`, `${fmtInt(spare)} energi`, spare ? 'pos' : 'warn') : ''}
       ${s.rawRate ? pair(`${raw} per giliran penuh`, `${fmtInt(sims.oneShift.netUnits)} unit`) : ''}
       ${s.mfgRate ? pair(`${product} per giliran penuh`, `${fmtInt(sims.mfgOneShift.netUnits)} unit`) : ''}
       </div>
+      ${renderDrinkPlan(s)}
       <div class="card">
         ${factoryPicker(s)}
         ${!s.rawRate && !s.mfgRate ? 'Belum ada data pabrik.' : ''}
@@ -5357,16 +5520,22 @@
           ${pair(`${s.rawReq.unitsPerOutput} ${Core.itemDisplayName(s.rawReq.rawItem)} setelah pajak`, fmtEmas(marketCraft.marketRawBuyCost, 4))}
           ${pair(`Laba per ${product}`, s.mfgPriceGold ? fmtSignedEmas(marketCraft.profitPerUnit, 4) : '—')}` : ''}
       </details>
-      <details class="fold"><summary>Kas, latihan dan naik level</summary>
+      ${renderConvoy(s)}
+      <details class="fold"><summary>Kas setelah cadangan · ${a.balance == null ? '—' : fmtEmas(a.balance)}</summary>
         ${selectField('sel-next-train', 'Latihan berikutnya', options, state.nextTrainTargetStat)}
         ${pair('Saldo emas', fmtEmas(s.liveGold))}
         ${pair('Latihan ' + s.nextTrainChoice.label, fmtEmas(s.nextTrainChoice.costGold))}
         <label class="toggle-line">Cadangkan biaya naik level pabrik<input id="chk-inc-upgrade" type="checkbox" ${state.includeFactoryUpgrade ? 'checked' : ''}></label>
         ${pair('Cadangan pabrik', fmtEmas(a.reserve))}
-        ${pair(a.balance < 0 ? 'Kekurangan' : 'Sisa kas', fmtEmas(Math.abs(a.balance)), a.balance < 0 ? 'neg' : 'pos')}
-        ${pair('Minuman yang bisa dibeli', fmtInt(a.safeEdBuyCount))}
+        ${pair('Cadangan konvoi', s.convoyPlan.total == null ? 'Belum lengkap' : fmtEmas(s.convoyPlan.total))}
+        ${a.balance == null ? 'Perbarui harga sebelum belanja.' : pair(a.balance < 0 ? 'Kekurangan' : 'Sisa kas', fmtEmas(Math.abs(a.balance)), a.balance < 0 ? 'neg' : 'pos')}
+        ${pair('Batas beli minuman · 0,10 emas', a.safeEdBuyCount == null ? '—' : fmtInt(a.safeEdBuyCount))}
         ${pair(`${a.count} penawaran aktif (belum cair)`, fmtEmas(a.listed))}
         ${pair('Di harga terendah', fmtEmas(a.atBest))}
+        ${pair('Output pabrik yang bisa dinilai', fmtEmas(s.stockValue))}
+        ${s.listingsKnown ? pair('Emas + dagangan + output', fmtEmas(s.liveGold + a.listed + s.stockValue)) : 'Data dagangan belum lengkap.'}
+        <div class="tiny">Output pabrik milikmu dinilai pada harga jual terendah setelah pajak, di luar bahan yang disisihkan untuk naik level. Hanya emas tunai yang dipakai untuk belanja.</div>
+        ${s.listingsKnown && a.balance != null ? pair('Jika penawaran laku, setelah cadangan', fmtEmas(a.balance + a.listed)) : ''}
         ${tx.currencyCode ? pair('Saldo lokal', `${fmtDec(s.localBalance)} ${tx.currencyCode}`) : ''}
       </details>`;
   }
