@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Parlamentum Helper — Hitung Hasil, Untung, Serangan & Terjemah Chat
 // @namespace    https://posnew.com/tools
-// @version      1.13.0
+// @version      1.13.1
 // @description  Edisi Loki_NEL untuk Besi dan Senjata T1. Laba, batas upah 7 hari, pajak negara, antrean pasar, latihan WIB, serangan dan terjemahan.
 // @author       Ikhsan Radiansyah (PosNew Hub)
 // @match        https://parlamentum.org/*
@@ -104,7 +104,23 @@
     return Math.round(gold * 100) / 100;
   }
 
+  // Keep recipe and market keys aligned with the names returned by the game API.
+  function normalizeItemType(value) {
+    const item = String(value || '').trim().toUpperCase();
+    if (item === 'GRAIN_RAW') return 'WHEAT_RAW';
+    if (item === 'TIMBER_RAW') return 'WOOD_RAW';
+    return item;
+  }
+
+  function marketSlotKey(order) {
+    const [slotItem, slotTier] = String(order.slotKey || '').split(':');
+    const item = normalizeItemType(slotItem || order.itemType || order.item);
+    const tier = String(slotTier || order.tier || 'T1').toUpperCase();
+    return item ? `${item}:${tier}` : '';
+  }
+
   function itemDisplayName(itemType, tier) {
+    itemType = normalizeItemType(itemType);
     const base = ITEM_LABELS[itemType] || String(itemType || 'Barang').replace(/_/g, ' ');
     if (!tier || String(itemType || '').endsWith('_RAW')) return base;
     return `${base} ${tier}`;
@@ -140,7 +156,8 @@
   }
 
   function normalizeResourceKey(s) {
-    return String(s || '').toUpperCase().replace(/_RAW$/, '').trim();
+    const key = String(s || '').trim().toUpperCase().replace(/_RAW$/, '');
+    return key ? normalizeItemType(key + '_RAW').slice(0, -4) : '';
   }
 
   function isCompanyRaw(company) {
@@ -1167,10 +1184,9 @@
       if (!o || o.cancelledAt || o.expiredAt || o.expired) continue;
       const rem = toNum(o.remaining ?? o.quantity, 0);
       if (rem <= 0) continue;
-      const itemType = String(o.itemType || o.item || '').toUpperCase();
-      const tier = String(o.tier || 'T1').toUpperCase();
-      if (!itemType) continue;
-      const slotKey = o.slotKey || `${itemType}:${tier}`;
+      const slotKey = marketSlotKey(o);
+      if (!slotKey) continue;
+      const [itemType, tier] = slotKey.split(':');
       const priceGold = centiToGold(o.pricePerUnit, 0);
       if (priceGold <= 0) continue;
 
@@ -1242,10 +1258,9 @@
       ? pulsePayload
       : [];
     for (const p of pulseItems) {
-      const itemType = String(p.itemType || '').toUpperCase();
-      const tier = String(p.tier || 'T1').toUpperCase();
-      if (!itemType) continue;
-      const slotKey = `${itemType}:${tier}`;
+      const slotKey = marketSlotKey(p);
+      if (!slotKey) continue;
+      const [itemType, tier] = slotKey.split(':');
       if (!byKey[slotKey]) {
         byKey[slotKey] = {
           slotKey,
@@ -1276,7 +1291,7 @@
     const prices = {};
     const list = Array.isArray(bankPayload?.prices) ? bankPayload.prices : [];
     for (const p of list) {
-      const key = String(p.itemType || '').toUpperCase();
+      const key = normalizeItemType(p.itemType);
       if (!key) continue;
       prices[key] = {
         price100Gold: centiToGold(p.price100, 0),
@@ -1338,7 +1353,8 @@
       if (o.side && String(o.side).toUpperCase() !== 'SELL') continue;
       const rem = toNum(o.remaining ?? o.quantity, 0);
       if (rem <= 0) continue;
-      const slotKey = o.slotKey || `${String(o.itemType || '').toUpperCase()}:${String(o.tier || 'T1').toUpperCase()}`;
+      const slotKey = marketSlotKey(o);
+      if (!slotKey) continue;
       const priceLocal = centiToGold(o.pricePerUnit, 0);
       if (priceLocal <= 0) continue;
       if (!localBest[slotKey] || priceLocal < localBest[slotKey].bestAskLocal) {
@@ -1590,7 +1606,7 @@
         cost += ceilCent(take * o.price);
         missing -= take;
       }
-      return { item, qty, missing, cost: missing ? null : ceilCent(cost) };
+      return { item, qty, missing, hasPrice: offers.length > 0, cost: missing ? null : ceilCent(cost) };
     }).filter(r => r.qty);
     const fee = sites.reduce((n, site) => n + site.fee, 0);
     const goods = rows.some(r => r.missing) ? null : ceilCent(rows.reduce((n,r) => n + r.cost, 0));
@@ -2049,6 +2065,8 @@
     ceilCent,
     floorCent,
     roundCent,
+    normalizeItemType,
+    marketSlotKey,
     itemDisplayName,
     getRawInputForProduct,
     normalizeResourceKey,
@@ -2123,7 +2141,7 @@
   pageWin.__PARLAMENTUM_HELPER_LOADED__ = true;
 
   const Core = (typeof globalThis !== 'undefined' && globalThis.ParlamentumHelperCore) || window.ParlamentumHelperCore;
-  const VERSION = '1.13.0';
+  const VERSION = '1.13.1';
   const STORAGE_KEY = 'parlamentum_helper_prefs_v1';
   const HEADERS_KEY = 'parlamentum_helper_auth_hdrs_v2';
   const TR_CACHE_KEY = 'parlamentum_helper_tr_cache_v1';
@@ -2536,11 +2554,8 @@
       }
       markEndpoint('me', true);
     } else if (pathname === '/api/companies') {
-      state.companies = Array.isArray(data)
-        ? data
-        : Array.isArray(data.companies)
-        ? data.companies
-        : [];
+      const companies = Array.isArray(data) ? data : Array.isArray(data.companies) ? data.companies : [];
+      state.companies = companies.filter(Boolean).map(c => ({ ...c, produces: Core.normalizeItemType(c.produces) }));
       for (const c of state.companies) {
         if (c?.region?.id) {
           state.regionsById[c.region.id] = {
@@ -4921,7 +4936,7 @@
     for (const o of myActiveListings) {
       const qty = Core.toNum(o.remaining ?? o.quantity, 0);
       const price = Core.centiToGold(o.pricePerUnit, 0);
-      const key = o.slotKey || `${String(o.itemType || '').toUpperCase()}:${String(o.tier || 'T1').toUpperCase()}`;
+      const key = Core.marketSlotKey(o);
       const best = state.globalBook[key]?.bestAsk || 0;
       const netVal = Core.calcGlobalSellProceeds(qty, price, effectiveExportTaxRate).netGold;
       activeListingsTotalGold += netVal;
@@ -4945,7 +4960,7 @@
     const convoyPlan = Core.convoyBudget(state.convoyLevels, state.globalBook, country, me.id, myActiveListings);
     let firstSale = null;
     for (const item of listingsKnown ? myActiveListings : []) {
-      const key = item.slotKey || item.itemType + ':' + (item.tier || 'T1');
+      const key = Core.marketSlotKey(item);
       const book = state.globalBook[key];
       if (!book) continue;
       const { hours } = Core.calcMarketQueueStrategy(book, country, [item], me.id).mine[0];
@@ -4967,7 +4982,7 @@
       spare: Math.max(0, conservativeStopE - workEnergyToday), timers, limited,
       affordable: advisor.safeEdBuyCount, regen: (1 + convoy.fieldHospitalPct / 100) * (timers.goldenActive ? 2 : 1) });
     function queueFor(key, book) {
-      const mine = myActiveListings.filter(o => (o.slotKey || `${o.itemType}:${o.tier || 'T1'}`) === key);
+      const mine = myActiveListings.filter(o => Core.marketSlotKey(o) === key);
       return Core.calcMarketQueueStrategy(book, country, mine, me.id);
     }
 
@@ -5208,7 +5223,8 @@
       ${c.sites.length > slots ? '<div class="tiny">Pilihan melebihi slot aktif. Anggaran mencakup semua pilihan.</div>' : ''}
       ${c.sites.map(x => pair(x.name + ' Lv ' + x.level, fmtEmas(x.fee))).join('')}
       ${c.sites.length ? pair('Buka lokasi',fmtEmas(c.fee)) + c.rows.map(r => pair(Core.itemDisplayName(r.item) + ' × ' + fmtInt(r.qty),
-        r.missing ? 'Kurang ' + fmtInt(r.missing) : fmtEmas(r.cost), r.missing ? 'warn' : '')).join('') +
+        !r.hasPrice ? 'Harga beli belum tersedia' : r.missing ? 'Kurang ' + fmtInt(r.missing) : fmtEmas(r.cost),
+        r.missing ? 'warn' : '')).join('') +
         pair('Bahan termasuk pajak impor', c.goods == null ? 'Belum lengkap' : fmtEmas(c.goods)) +
         pair('Total satu siklus', c.total == null ? 'Perbarui harga' : fmtEmas(c.total), 'gold') +
         (c.total != null ? pair('Setara per hari', fmtEmas(c.total / 7)) : '') : ''}
