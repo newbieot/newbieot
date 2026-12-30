@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Parlamentum Helper — Hitung Hasil, Untung, Serangan & Terjemah Chat
 // @namespace    https://posnew.com/tools
-// @version      1.10.0
-// @description  Alat bantu real-time untuk Parlamentum.org (Bahasa Indonesia simpel & jelas): hitung hasil Besi & Senjata T1 + batas aman Minuman Energi (margin ≥20%), penasihat harga & strategi antrian Pasar Global (termasuk pajak impor >0% & WTO), monitor EXP upgrade pabrik, jadwal latihan & tidur WIB (.ics anti-bangun saat tidur + pengingat bunyi), kalkulator serangan, terjemahan 1-klik artikel pers (Alt+T), chat & DM (/messages).
+// @version      1.11.0
+// @description  Edisi Loki_NEL untuk Besi dan Senjata T1. Laba, batas upah 7 hari, pajak negara, antrean pasar, latihan WIB, serangan dan terjemahan.
 // @author       Ikhsan Radiansyah (PosNew Hub)
 // @match        https://parlamentum.org/*
 // @downloadURL  https://posnew.com/Parlamentum-Helper.user.js
@@ -16,15 +16,7 @@
 // @noframes
 // ==/UserScript==
 /* eslint-disable no-var */
-/**
- * Parlamentum Helper v1.3.0
- * - 100% READ-ONLY untuk mekanik game: tidak pernah mengirim aksi mutasi game.
- * - 100% DINAMIS: membaca stats, pabrik, konvoi, bonus kota/wilayah, pajak negara,
- *   dan harga pasar secara live dari API parlamentum.org.
- * - UI sederhana dengan Bahasa Indonesia sehari-hari tanpa singkatan membingungkan.
- * - Terjemahan chat & DM (/messages): otomatis menerjemahkan pesan asing (non-ID/EN) +
- *   toolbar ketik Indonesia -> Turki / Spanyol / Inggris (Alt+T).
- */
+// Edisi Loki_NEL. Semua permintaan ke API game bersifat baca-saja.
 (function (root, factory) {
   const core = factory();
   if (typeof module === 'object' && module.exports) {
@@ -63,6 +55,10 @@
     IRON_RAW: 'Besi Mentah',
     WHEAT_RAW: 'Gandum',
     OIL_RAW: 'Minyak Mentah',
+    COAL_RAW: 'Batu Bara',
+    WOOD_RAW: 'Kayu',
+    COTTON_RAW: 'Kapas Mentah',
+    COPPER_RAW: 'Tembaga Mentah',
     ALUMINUM_RAW: 'Aluminium Mentah',
     URANIUM_RAW: 'Uranium Mentah',
     DIAMOND_RAW: 'Berlian Mentah',
@@ -71,6 +67,9 @@
     TICKET: 'Tiket',
     SHIP: 'Kapal',
     DRONE: 'Drone',
+    BUILDING_MATERIALS: 'Bahan Bangunan',
+    FUEL: 'Bahan Bakar',
+    ELECTRONICS: 'Elektronik',
     ENERGY_DRINK: 'Minuman Energi'
   };
 
@@ -113,10 +112,31 @@
 
   function getRawInputForProduct(product, tier) {
     const t = TIERS.includes(tier) ? tier : 'T1';
-    if (product === 'WEAPON') return { rawItem: 'IRON_RAW', unitsPerOutput: TIER_RAW_NEEDED_STD[t] };
-    if (product === 'FOOD') return { rawItem: 'WHEAT_RAW', unitsPerOutput: TIER_RAW_NEEDED_STD[t] };
-    if (product === 'TICKET') return { rawItem: 'OIL_RAW', unitsPerOutput: TIER_RAW_NEEDED_TICKET[t] };
-    return { rawItem: 'IRON_RAW', unitsPerOutput: TIER_RAW_NEEDED_STD[t] };
+    if (product === 'WEAPON') return { rawItem: 'IRON_RAW', unitsPerOutput: TIER_RAW_NEEDED_STD[t], standardRawChain: true };
+    if (product === 'FOOD') return { rawItem: 'WHEAT_RAW', unitsPerOutput: TIER_RAW_NEEDED_STD[t], standardRawChain: true };
+    if (product === 'TICKET') return { rawItem: 'OIL_RAW', unitsPerOutput: TIER_RAW_NEEDED_TICKET[t], standardRawChain: true };
+    return { rawItem: 'IRON_RAW', unitsPerOutput: TIER_RAW_NEEDED_STD[t], standardRawChain: false };
+  }
+
+  // Recipes from the in-game Book, companies-production. Missing quotes stay unknown.
+  function factoryInputCost(item, tier, book, country, sellerId) {
+    const standard = getRawInputForProduct(item, tier);
+    const materials = {
+      BUILDING_MATERIALS: [['IRON_RAW', 5], ['WOOD_RAW', 5]],
+      FUEL: [['COAL_RAW', 5], ['OIL_RAW', 5]],
+      ELECTRONICS: [['COPPER_RAW', 5], ['COTTON_RAW', 5]]
+    };
+    let recipe = standard.standardRawChain ? [[standard.rawItem, standard.unitsPerOutput]] : materials[item];
+    if (item === 'SHIP' || item === 'DRONE') {
+      const [major, minor] = [[2,1],[4,2],[6,4],[12,6],[20,10]][TIERS.indexOf(tier)] || [];
+      recipe = [['BUILDING_MATERIALS', item === 'SHIP' ? major : minor],
+        ['FUEL', minor], ['ELECTRONICS', item === 'DRONE' ? major : minor]];
+    }
+    if (!Array.isArray(recipe)) return NaN;
+    return recipe.reduce((sum, [key, qty]) => {
+      const input = book[`${key}:T1`] || book[key];
+      return sum + qty * calcMarketQueueStrategy(input || {}, country, [], sellerId).buyPrice;
+    }, 0);
   }
 
   function normalizeResourceKey(s) {
@@ -512,8 +532,6 @@
 
   /**
    * Computes max daily energy E such that marginal shift profit margin stays >= minMarginPct%.
-   * At energy E > F: rev(E) = rev100 * K / (K + E - F) >= cost / (1 - m)
-   * => E_stop(m) = F + K * (rev100 * (1 - m) / cost - 1)
    */
   function calcOvertimeMarginEnergy(revPer1EAt100, edCostGold, minMarginPct, threshold, scale) {
     const rev = toNum(revPer1EAt100, 0);
@@ -597,7 +615,7 @@
     const rawPerMfg = Math.max(1, toNum(opts.rawPerMfg, 10));
     const effFactor = Math.max(0.01, toNum(opts.efficiencyFactor, 1));
     const exportTaxRate = Math.max(0, Math.min(0.99, toNum(opts.exportTaxRate, 0)));
-    const importTaxRate = Math.max(0, Math.min(0.99, toNum(opts.importTaxRate, 0)));
+    const importTaxRate = toNum(opts.importTaxRate, NaN);
     const incomeTaxRate = Math.max(0, Math.min(0.99, toNum(opts.incomeTaxRate, 0)));
     const rawMarketPrice = Math.max(0, toNum(opts.rawMarketPrice, 0));
     const mfgMarketPrice = Math.max(0, toNum(opts.mfgMarketPrice, 0));
@@ -690,7 +708,8 @@
       : curRawMarginAtShift;
 
     // 3) Buy RAW from Global Market -> Craft MFG with ED -> Sell MFG
-    const marketRawBuyCost = rawPerMfg * rawMarketPrice * (1 + importTaxRate);
+    const marketRawBuyCost = rawPerMfg * (Object.hasOwn(opts, 'landedRawPrice')
+      ? opts.landedRawPrice : rawMarketPrice * (1 + importTaxRate));
     const mfgCraftEdCost = energyForMfgPart * edCostGold;
     const mfgMarketHpp = marketRawBuyCost + mfgCraftEdCost;
     const mfgMarketProfitPerUnit = mfgNetSellPrice - mfgMarketHpp;
@@ -698,7 +717,7 @@
     const mfgMarketMarginPct = calcMarginPct(mfgMarketProfitPerUnit, mfgNetSellPrice);
     const mfgMarketRoiPct = calcRoiPct(mfgMarketProfitPerUnit, mfgMarketHpp);
 
-    function buildPriceRec(hpp, bestAsk, label) {
+    function buildPriceRec(hpp) {
       const taxDiv = Math.max(0.01, 1 - exportTaxRate);
       const breakEven = ceilCent(hpp / taxDiv);
 
@@ -710,60 +729,17 @@
         targetPrice = ceilCent((hpp * (1 + targetPct / 100)) / taxDiv);
       }
 
-      const undercut = bestAsk > 0.01 ? roundCent(bestAsk - 0.01) : bestAsk;
-      const matchPrice = roundCent(bestAsk);
-
-      let recommended = targetPrice;
-      let strategyNote = '';
-      if (bestAsk > 0) {
-        const matchNet = matchPrice * taxDiv;
-        const matchMargin = calcMarginPct(matchNet - hpp, matchNet);
-        if (bestAsk < breakEven) {
-          recommended = breakEven;
-          strategyNote = `Harga pasar (${bestAsk.toFixed(2)} Emas) masih di bawah modal (${breakEven.toFixed(2)} Emas). Sebaiknya tahan dulu atau olah jadi senjata.`;
-        } else if (undercut >= breakEven && undercut >= targetPrice) {
-          recommended = undercut;
-          const uNet = undercut * taxDiv;
-          strategyNote = `Jual di ${undercut.toFixed(2)} Emas (lebih murah 0,01 dari termurah) agar cepat laku dengan margin ${calcMarginPct(uNet - hpp, uNet).toFixed(1)}%.`;
-        } else if (matchPrice >= breakEven) {
-          recommended = matchPrice;
-          if (targetPrice > matchPrice) {
-            strategyNote = `Ikuti harga termurah ${matchPrice.toFixed(2)} Emas (margin ${matchMargin.toFixed(1)}%), atau pasang ${targetPrice.toFixed(2)} Emas untuk target margin ${targetPct}%.`;
-          } else {
-            strategyNote = `Jual di ${matchPrice.toFixed(2)} Emas (margin ${matchMargin.toFixed(1)}%) — sudah melewati target ${targetPct}%.`;
-          }
-        }
-      } else {
-        strategyNote = `Belum ada penjual ${label} di Pasar Global — mulai dari ${targetPrice.toFixed(2)} Emas.`;
-      }
-
-      const recNet = recommended * taxDiv;
-      const recProfit = recNet - hpp;
-      const recMarginPct = calcMarginPct(recProfit, recNet);
-      const recRoiPct = calcRoiPct(recProfit, hpp);
-
-      return {
-        hpp,
-        breakEven,
-        targetPrice,
-        matchPrice,
-        undercut,
-        recommended,
-        recProfit,
-        recMarginPct,
-        recRoiPct,
-        strategyNote
-      };
+      return { hpp, breakEven, targetPrice };
     }
 
-    const rawRec = buildPriceRec(rawHppPerUnit, rawMarketPrice, 'Besi Mentah');
-    const mfgRec = buildPriceRec(mfgIntegratedHpp, mfgMarketPrice, 'Senjata T1');
-
-    // Compare direct RAW vs Integrated RAW->MFG for primary headline recommendation
-    const bestPrimary =
-      mfgRate && mfgMarketPrice > 0 && mfgIntegratedProfitPer1E > rawProfitPer1E
-        ? 'INTEGRATED'
-        : 'RAW_DIRECT';
+    const rawRec = buildPriceRec(rawHppPerUnit);
+    const mfgRec = buildPriceRec(mfgIntegratedHpp);
+    // Use one basis for both routes. A shorter queue does not change unit economics.
+    const canSellRaw = rawNetPer1E > 0 && rawMarketPrice > 0 && opts.taxesKnown !== false;
+    const canSellMfg = hasBothChains && canSellRaw && mfgNetPer1E > 0;
+    const bestPrimary = !canSellRaw || (opts.chainCompatible && !canSellMfg) ? 'UNKNOWN'
+      : Math.max(rawProfitPer1E, canSellMfg ? mfgIntegratedProfitPer1E : -Infinity) <= 1e-9 ? 'HOLD'
+      : canSellMfg && mfgIntegratedProfitPer1E > rawProfitPer1E + 0.000005 ? 'INTEGRATED' : 'RAW_DIRECT';
 
     return {
       effFactor,
@@ -1214,7 +1190,7 @@
           trades24h: 0
         };
       }
-      const rawImportBps = o.importTaxBps ?? o.effectiveImportTaxBps ?? o.buyerImportTaxBps ?? null;
+      const rawImportBps = o.effectiveImportTaxBps ?? o.buyerImportTaxBps ?? o.importTaxBps;
       const apiLandedGold =
         o.landedPricePerUnit !== undefined
           ? centiToGold(o.landedPricePerUnit, 0)
@@ -1223,31 +1199,9 @@
           : 0;
       const rawReason = String(o.importTaxReason ?? o.taxExemptReason ?? o.waiveReason ?? o.exemption ?? '').toUpperCase();
       const sellerStateId = o.sellerStateId || o.sellerState?.id || null;
-      const sellerWto = Boolean(
-        o.wto ||
-          o.isWto ||
-          o.sameWto ||
-          o.sameCooperationOrg ||
-          o.sellerState?.wto ||
-          o.sellerState?.isWto ||
-          rawReason.includes('WTO') ||
-          rawReason.includes('COOP')
-      );
-      const hasTreaty = Boolean(
-        o.tradeTreaty ||
-          o.tradeAgreement ||
-          o.hasTradeTreaty ||
-          rawReason.includes('TREATY') ||
-          rawReason.includes('DAGANG') ||
-          rawReason.includes('AGREEMENT')
-      );
-      const isTaxFreeForViewer = Boolean(
-        sellerWto ||
-          hasTreaty ||
-          o.taxFree === true ||
-          o.importTaxWaived === true ||
-          (rawImportBps !== null && toNum(rawImportBps, 1) === 0 && rawReason.length > 0)
-      );
+      const isTaxFreeForViewer = Boolean(o.sameWto || o.sameCooperationOrg ||
+        o.tradeTreaty || o.tradeAgreement || o.hasTradeTreaty || o.taxFree || o.importTaxWaived ||
+        /WTO|COOP|TREATY|DAGANG|AGREEMENT/.test(rawReason));
       const queuedAtMs = Date.parse(o.queuedAt || o.createdAt || '') || 0;
 
       byKey[slotKey].orders.push({
@@ -1257,9 +1211,7 @@
         sellerId: o.sellerId || o.seller?.id || '',
         sellerStateId,
         queuedAtMs,
-        isStateless: !sellerStateId || Boolean(o.stateless || o.isStateless),
-        sellerWto,
-        hasTreaty,
+        importRate: bpsToRate(rawImportBps, NaN),
         isTaxFreeForViewer,
         apiLandedGold
       });
@@ -1428,137 +1380,57 @@
     return { localBest, bestLocalPerGold, bestSellGoldToLocal, mintRate };
   }
 
-  /**
-   * Analyzes 7-day company workforce profitability (currency-wage workers vs profit-share workers).
-   */
+  // Value the previous seven days at current prices. The wage ceiling is for
+  // switching to cash instead of shares, never a bonus on top of existing shares.
   function calcWorkforceAnalysis(opts) {
-    const workforce = opts.workforce;
-    const workers = Array.isArray(workforce?.workers) ? workforce.workers : [];
-    const ownerId = String(opts.ownerId || '');
-    const isRaw = Boolean(opts.isRaw);
-    const prodTaxRate = isRaw ? Math.max(0, Math.min(1, toNum(opts.productionTaxRate, 0))) : 0;
-    const netSellPriceGold = Math.max(0, toNum(opts.netSellPriceGold, 0));
-    const rawPerMfg = isRaw ? 0 : Math.max(1, toNum(opts.rawPerMfg, 10));
-    const rawPriceGold = isRaw ? 0 : Math.max(0, toNum(opts.rawPriceGold, 0));
-    const localPerGold = Math.max(0.01, toNum(opts.localPerGold, 10));
-
-    const summary = {
-      windowDays: toNum(workforce?.windowDays, 7),
-      currency: workforce?.totals?.wageCurrency || opts.currencyCode || 'EUC',
-      localPerGold,
-      wageWorkers: { count: 0, shifts: 0, ownerNetUnits: 0, revenueGold: 0, wageLocal: 0, wageCostGold: 0, rawCostGold: 0, profitGold: 0, marginPct: 0, unprofitableCount: 0 },
-      shareWorkers: { count: 0, shifts: 0, grossUnits: 0, workerUnits: 0, taxUnits: 0, ownerNetUnits: 0, revenueGold: 0, rawCostGold: 0, profitGold: 0 },
-      allEmployees: { count: 0, shifts: 0, ownerNetUnits: 0, revenueGold: 0, wageLocal: 0, wageCostGold: 0, rawCostGold: 0, profitGold: 0, marginPct: 0 },
-      ownerSelf: null,
-      rows: []
-    };
-
-    for (const w of workers) {
+    const { workforce, isRaw, netSellPriceGold, localPerGold } = opts;
+    const currency = workforce?.totals?.wageCurrency || opts.currencyCode || '';
+    const rows = [];
+    const material = isRaw ? 0 : opts.materialCostGold ?? opts.rawPerMfg * opts.rawPriceGold;
+    const validPrices = netSellPriceGold > 0 && (isRaw || material > 0);
+    const validFx = localPerGold > 0 && Boolean(currency);
+    for (const w of workforce?.workers || []) {
       if (!w) continue;
-      const isOwnerSelf = Boolean(ownerId && w.playerId === ownerId);
-      const grossUnits = Math.max(0, toNum(w.units, 0));
-      const workerUnits = Math.max(0, toNum(w.unitsToWorker, 0));
-      const taxUnits = isRaw ? Math.floor(grossUnits * prodTaxRate) : 0;
-      const ownerNetUnits = Math.max(0, grossUnits - taxUnits - workerUnits);
-      const wageLocal = centiToGold(w.wageCenti, 0);
-      const rateLocalPer10E = centiToGold(w.rateCenti, 0);
-      const wageCostGold = wageLocal / localPerGold;
-      const rawCostGold = isRaw ? 0 : grossUnits * rawPerMfg * rawPriceGold;
-      const revenueGold = ownerNetUnits * netSellPriceGold;
-      const totalCostGold = wageCostGold + rawCostGold;
-      const profitGold = revenueGold - totalCostGold;
-      const marginPct = calcMarginPct(profitGold, revenueGold);
-      const energy = Math.max(0, toNum(w.energy, 0));
-      const blocks10 = energy / 10;
-      const unitsPer10E = blocks10 > 0 ? grossUnits / blocks10 : 0;
-
-      // Max safe currency wage (per 10 energy) before this worker becomes unprofitable
-      const netValuePerUnit = isRaw
-        ? (1 - prodTaxRate) * netSellPriceGold
-        : netSellPriceGold - rawPerMfg * rawPriceGold;
-      const maxSafeWageLocalPer10E = Math.max(0, unitsPer10E * netValuePerUnit * localPerGold);
-
-      let mode = 'IDLE';
-      if (isOwnerSelf) mode = 'OWNER';
-      else if (wageLocal > 0 && workerUnits > 0) mode = 'MIXED';
-      else if (wageLocal > 0 || rateLocalPer10E > 0) mode = 'WAGE';
-      else if (workerUnits > 0) mode = 'SHARE';
-      else if (grossUnits > 0) mode = 'WAGE';
-
-      const row = {
-        playerId: w.playerId,
-        name: w.name || 'Pegawai',
-        shifts: toNum(w.shifts, 0),
-        energy,
-        grossUnits,
-        taxUnits,
-        workerUnits,
-        ownerNetUnits,
-        wageLocal,
-        rateLocalPer10E,
-        wageCostGold,
-        rawCostGold,
-        revenueGold,
-        profitGold,
-        marginPct,
-        unitsPer10E,
-        maxSafeWageLocalPer10E,
-        isProfitable: profitGold >= -1e-6,
-        isRateSafe: rateLocalPer10E <= 0 || unitsPer10E === 0 || rateLocalPer10E <= maxSafeWageLocalPer10E,
-        mode,
-        idle: Boolean(w.idle)
-      };
-
-      summary.rows.push(row);
-
-      if (isOwnerSelf) {
-        summary.ownerSelf = row;
-        continue;
-      }
-
-      summary.allEmployees.count += 1;
-      summary.allEmployees.shifts += row.shifts;
-      summary.allEmployees.ownerNetUnits += row.ownerNetUnits;
-      summary.allEmployees.revenueGold += row.revenueGold;
-      summary.allEmployees.wageLocal += row.wageLocal;
-      summary.allEmployees.wageCostGold += row.wageCostGold;
-      summary.allEmployees.rawCostGold += row.rawCostGold;
-      summary.allEmployees.profitGold += row.profitGold;
-
-      if (mode === 'SHARE') {
-        summary.shareWorkers.count += 1;
-        summary.shareWorkers.shifts += row.shifts;
-        summary.shareWorkers.grossUnits += row.grossUnits;
-        summary.shareWorkers.workerUnits += row.workerUnits;
-        summary.shareWorkers.taxUnits += row.taxUnits;
-        summary.shareWorkers.ownerNetUnits += row.ownerNetUnits;
-        summary.shareWorkers.revenueGold += row.revenueGold;
-        summary.shareWorkers.rawCostGold += row.rawCostGold;
-        summary.shareWorkers.profitGold += row.profitGold;
-      } else if (mode === 'WAGE' || mode === 'MIXED') {
-        summary.wageWorkers.count += 1;
-        summary.wageWorkers.shifts += row.shifts;
-        summary.wageWorkers.ownerNetUnits += row.ownerNetUnits;
-        summary.wageWorkers.revenueGold += row.revenueGold;
-        summary.wageWorkers.wageLocal += row.wageLocal;
-        summary.wageWorkers.wageCostGold += row.wageCostGold;
-        summary.wageWorkers.rawCostGold += row.rawCostGold;
-        summary.wageWorkers.profitGold += row.profitGold;
-        if (!row.isProfitable || !row.isRateSafe) summary.wageWorkers.unprofitableCount += 1;
-      }
+      const owner = Boolean(opts.ownerId && w.playerId === opts.ownerId);
+      const gross = Math.max(0, toNum(w.units, NaN));
+      const shared = Math.max(0, toNum(w.unitsToWorker));
+      const tax = isRaw ? toNum(w.unitsToState ?? w.taxUnits, Math.floor(gross * opts.productionTaxRate)) : 0;
+      const retained = Math.max(0, toNum(w.unitsToCompany, gross - tax - shared));
+      const wage = centiToGold(w.wageCenti, shared > 0 ? 0 : NaN);
+      const blocks = toNum(w.effectiveEnergy ?? w.energy) / 10;
+      const mode = owner ? 'OWNER' : shared && wage ? 'MIXED' : shared ? 'SHARE' : 'WAGE';
+      const active = gross > 0 || wage > 0 || blocks > 0;
+      const revenue = retained * netSellPriceGold;
+      const rawCost = gross * material;
+      const profitGold = active && validPrices && (wage === 0 || validFx)
+        ? revenue - rawCost - (wage === 0 ? 0 : wage / localPerGold) : NaN;
+      const budget = (gross - tax) * netSellPriceGold - rawCost;
+      const maxWage = !owner && validFx && validPrices && blocks > 0 && Number.isFinite(budget)
+        ? floorCent(budget * localPerGold / blocks) : null;
+      // Base pay excludes the Economy bonus. Where the API only exposes payroll,
+      // estimate the bonus from average total pay minus the current base.
+      const rate = centiToGold(w.rateCenti, NaN);
+      const observedBonus = mode === 'WAGE' && wage > 0 && blocks > 0 && Number.isFinite(rate)
+        ? Math.max(0, wage / blocks - rate) : NaN;
+      const bonus = centiToGold(w.bonusCentiPer10E, observedBonus);
+      const maxBase = maxWage != null && Number.isFinite(bonus)
+        ? floorCent(budget * localPerGold / blocks - bonus) : null;
+      // A raw worker can request 100%, but the company keeps nothing once
+      // the share reaches output after tax. Show the last whole % with profit.
+      const maxShare = !owner && validPrices && gross > 0 && Number.isFinite(budget)
+        ? Math.max(0, Math.ceil(budget * 100 / (gross * netSellPriceGold) - 1e-9) - 1) : null;
+      rows.push({
+        playerId: w.playerId, name: w.name || w.playerName || 'Pekerja', mode, active,
+        profitGold, retained, revenue, rawCost, wage, shared, maxWage, maxShare,
+        maxBase, noCashMargin: budget < 0
+      });
     }
-
-    summary.wageWorkers.marginPct = calcMarginPct(summary.wageWorkers.profitGold, summary.wageWorkers.revenueGold);
-    summary.allEmployees.marginPct = calcMarginPct(summary.allEmployees.profitGold, summary.allEmployees.revenueGold);
-    // Sort: unprofitable employees first, then highest profit descending (owner at end for employee list)
-    summary.rows.sort((a, b) => {
-      if (a.mode === 'OWNER' && b.mode !== 'OWNER') return 1;
-      if (b.mode === 'OWNER' && a.mode !== 'OWNER') return -1;
-      if (a.isProfitable !== b.isProfitable) return a.isProfitable ? 1 : -1;
-      return b.profitGold - a.profitGold;
-    });
-
-    return summary;
+    const measured = rows.filter(r => r.mode !== 'OWNER' && Number.isFinite(r.profitGold));
+    return {
+      currency, localPerGold, rows,
+      count: measured.length, losses: measured.filter(r => r.profitGold < -1e-8).length,
+      profitGold: measured.reduce((sum, r) => sum + r.profitGold, 0)
+    };
   }
 
   /**
@@ -1632,7 +1504,11 @@
 
     const goldCost = 15 * nextLevel;
     const burnRawUnits = Math.round(18 * Math.pow(level, 1.5));
-    const warehouseStock = Math.max(0, toNum(comp.producedStock, 0));
+    const producesType = String(comp.produces || 'IRON_RAW').toUpperCase();
+    // Official rule: Iron Mine & all MFG factories burn IRON_RAW; other RAW factories burn their own output
+    const burnItemType = isRaw ? producesType : 'IRON_RAW';
+    const burnItemName = itemDisplayName(burnItemType, 'T1');
+    const warehouseStock = isRaw ? Math.max(0, toNum(comp.producedStock, 0)) : 0;
     const burnStockShortfall = isRaw ? Math.max(0, burnRawUnits - warehouseStock) : burnRawUnits;
 
     // 7-day workforce gross production = EXP/day (1 gross unit = 1 EXP)
@@ -1670,6 +1546,8 @@
       isReadyNow,
       goldCost,
       burnRawUnits,
+      burnItemType,
+      burnItemName,
       warehouseStock,
       burnStockShortfall,
       expPerDay,
@@ -1680,229 +1558,16 @@
     };
   }
 
-  /**
-   * Computes cashflow-aware & zero-idle-training pricing advice.
-   * Balances: cash Gold, active Global Market listings (top-of-book vs undercut assets),
-   * local currency (EUC->Gold via FX), Energy Drink runway, next training gold deadline,
-   * and iron factory upgrade obligation when EXP fills.
-   */
+  // Reserve cash for training and upgrades without making a second sale decision.
   function calcCashflowPricingAdvisor(opts) {
-    const goldNow = Math.max(0, toNum(opts.goldNow, 0));
-    const localBalance = Math.max(0, toNum(opts.localBalance, 0));
-    const fxBuyGoldRate = Math.max(0, toNum(opts.fxBuyGoldRate, 0)); // EUC needed to buy 1 Gold on FX
-    const localGoldEq = fxBuyGoldRate > 0 ? localBalance / fxBuyGoldRate : 0;
-    const energyDrinks = Math.max(0, toNum(opts.energyDrinks, 0));
-    const threshold = Math.max(1000, toNum(opts.threshold, 12500));
-    const remainToThreshold = Math.max(0, toNum(opts.remainToThreshold, 0));
-    const edCostGold = Math.max(0.01, toNum(opts.edCostGold, 0.1));
-    const secToTrainingEnd = toNum(opts.secToTrainingEnd, 0); // 0 if idle right now
-    const isTrainingActive = Boolean(opts.isTrainingActive);
-    const nextTrainCostGold = Math.max(1, toNum(opts.nextTrainCostGold, 150));
-    const secondTrainCostGold = Math.max(1, toNum(opts.secondTrainCostGold, nextTrainCostGold + 1));
-    const rawRec = opts.rawRec || { breakEven: 0.04, targetPrice: 0.05, recommended: 0.05 };
-    const mfgRec = opts.mfgRec || { breakEven: 0.35, targetPrice: 0.55, recommended: 0.56 };
-    const rawBestAsk = Math.max(0, toNum(opts.rawBestAsk, 0));
-    const mfgBestAsk = Math.max(0, toNum(opts.mfgBestAsk, 0));
-    const rawHppPerUnit = Math.max(0, toNum(opts.rawHppPerUnit, 0));
-    const mfgHppPerUnit = Math.max(0, toNum(opts.mfgHppPerUnit, 0));
-    const rawBuyback = Math.max(0, toNum(opts.rawBuyback, 0));
-    const exportTaxRate = Math.max(0, Math.min(0.99, toNum(opts.exportTaxRate, 0)));
-    const activeListingsGoldAtBest = Math.max(0, toNum(opts.activeListingsGoldAtBest, 0));
-    const activeListingsUndercutGold = Math.max(0, toNum(opts.activeListingsUndercutGold, 0));
-    const activeListingsTotalGold = Math.max(
-      activeListingsGoldAtBest + activeListingsUndercutGold,
-      toNum(opts.activeListingsTotalGold, 0)
-    );
-    const activeListingsCount = Math.max(0, Math.floor(toNum(opts.activeListingsCount, 0)));
-    const hasUndercutListing = Boolean(opts.hasUndercutListing) || activeListingsUndercutGold > 0.01;
-    const mfgUnits24h = Math.max(0, toNum(opts.mfgUnits24h, 0));
-    const rawUnits24h = Math.max(0, toNum(opts.rawUnits24h, 0));
-
-    // Iron factory upgrade obligation
-    const includeFactoryUpgrade = opts.includeFactoryUpgrade !== undefined ? Boolean(opts.includeFactoryUpgrade) : true;
-    const rawUpgradeStatus = opts.rawUpgradeStatus || null;
-    const upgradeReserveGold =
-      includeFactoryUpgrade && rawUpgradeStatus ? Math.max(0, toNum(rawUpgradeStatus.goldReserveNow, 0)) : 0;
-    const upgradeFullGold =
-      includeFactoryUpgrade && rawUpgradeStatus ? Math.max(0, toNum(rawUpgradeStatus.goldCost, 0)) : 0;
-    const upgradeIsReady = Boolean(includeFactoryUpgrade && rawUpgradeStatus && rawUpgradeStatus.isReadyNow);
-
-    // Total obligations vs Cash vs Liquid Assets (Cash + Best-Ask Global Market Listings)
-    const totalRequiredGold = nextTrainCostGold + upgradeReserveGold;
-    const trainShortfall = Math.max(0, nextTrainCostGold - goldNow);
-    const trainShortfallCeil = trainShortfall > 0 ? Math.ceil(trainShortfall) : 0;
-    const goldShortfall = Math.max(0, totalRequiredGold - goldNow);
-    const goldShortfallCeil = goldShortfall > 0 ? Math.ceil(goldShortfall) : 0;
-
-    const totalLiquidAssetsGold = goldNow + activeListingsGoldAtBest;
-    const totalAllAssetsGold = goldNow + activeListingsTotalGold + localGoldEq;
-    const listingsCoverTrain = totalLiquidAssetsGold >= nextTrainCostGold;
-    const listingsCoverAllObligations = totalLiquidAssetsGold >= totalRequiredGold;
-    const assetGapAfterBestListings = Math.max(0, totalRequiredGold - totalLiquidAssetsGold);
-    const assetGapAfterBestListingsCeil = assetGapAfterBestListings > 0 ? Math.ceil(assetGapAfterBestListings) : 0;
-
-    // Safe Energy Drink spending: cash now vs projected after best-ask listings sell
-    const safeEdSpendGold = Math.max(0, goldNow - totalRequiredGold);
-    const safeEdSpendGoldFloor = Math.floor(safeEdSpendGold);
-    const safeEdBuyCount = Math.floor(safeEdSpendGoldFloor / edCostGold);
-    const projectedEdSpendGold = Math.max(0, totalLiquidAssetsGold - totalRequiredGold);
-    const projectedEdSpendGoldFloor = Math.floor(projectedEdSpendGold);
-    const projectedEdBuyCount = Math.floor(projectedEdSpendGoldFloor / edCostGold);
-
-    const drinksRunwayDays = energyDrinks / threshold;
-    const hoursLeft = isTrainingActive ? secToTrainingEnd / 3600 : 0;
-
-    // EUC needed on FX to cover training shortfall (instant emergency backup)
-    const urgentNeedGold = trainShortfall > 0 ? trainShortfall : goldShortfall;
-    const eucNeededForShortfall = fxBuyGoldRate > 0 ? Math.ceil(urgentNeedGold * fxBuyGoldRate) : 0;
-    const canCoverWithEuc = localGoldEq >= urgentNeedGold && urgentNeedGold > 0;
-
-    // Determine mode across 5 priorities: URGENT (train) -> PREPARE (train) -> UPGRADE_DUE (factory) -> RESTOCK_ED -> MAX_PROFIT
-    let mode = 'MAX_PROFIT';
-    if (trainShortfall > 0 && (!isTrainingActive || hoursLeft <= 1.5)) {
-      mode = 'URGENT';
-    } else if (trainShortfall > 0) {
-      mode = 'PREPARE';
-    } else if (goldShortfall > 0 && upgradeReserveGold > 0) {
-      mode = 'UPGRADE_DUE';
-    } else if (energyDrinks < Math.max(2500, remainToThreshold)) {
-      mode = 'RESTOCK_ED';
-    } else if (goldNow < totalRequiredGold + secondTrainCostGold * 0.5 && drinksRunwayDays < 0.7) {
-      mode = 'RESTOCK_ED';
-    } else {
-      mode = 'MAX_PROFIT';
-    }
-
-    // Choose context-aware recommended prices for RAW & MFG
-    const taxDiv = Math.max(0.01, 1 - exportTaxRate);
-    const fastMfgPrice =
-      mfgBestAsk > 0.01
-        ? Math.max(mfgRec.breakEven, roundCent(mfgBestAsk - 0.01))
-        : mfgRec.recommended;
-    const fastRawPrice =
-      rawBestAsk > 0.01 && roundCent(rawBestAsk - 0.01) >= rawRec.breakEven * 1.05
-        ? roundCent(rawBestAsk - 0.01)
-        : rawBestAsk >= rawRec.breakEven
-        ? roundCent(rawBestAsk)
-        : rawRec.breakEven;
-
-    let advisedMfgPrice = mfgRec.recommended;
-    let advisedRawPrice = rawRec.recommended;
-    let pricingStyle = 'Seimbang';
-
-    if (mode === 'URGENT') {
-      advisedMfgPrice = fastMfgPrice;
-      advisedRawPrice = fastRawPrice;
-      pricingStyle = 'Cair Cepat (Undercut -0,01)';
-    } else if (mode === 'PREPARE') {
-      advisedMfgPrice = mfgBestAsk >= mfgRec.breakEven ? roundCent(mfgBestAsk) : mfgRec.breakEven;
-      advisedRawPrice = rawBestAsk >= rawRec.breakEven ? roundCent(rawBestAsk) : rawRec.breakEven;
-      pricingStyle = listingsCoverAllObligations
-        ? 'Pantau Dagangan Aktif (Sudah Cukup!)'
-        : 'Ikuti Termurah Pasar (Antre Depan)';
-    } else if (mode === 'UPGRADE_DUE') {
-      if (upgradeIsReady && !listingsCoverAllObligations) {
-        advisedMfgPrice = fastMfgPrice;
-        advisedRawPrice = fastRawPrice;
-        pricingStyle = 'Cair Cepat (Upgrade Pabrik Siap!)';
-      } else {
-        advisedMfgPrice = mfgBestAsk >= mfgRec.breakEven ? roundCent(mfgBestAsk) : mfgRec.breakEven;
-        advisedRawPrice = rawBestAsk >= rawRec.breakEven ? roundCent(rawBestAsk) : rawRec.breakEven;
-        pricingStyle = listingsCoverAllObligations
-          ? 'Tunggu Dagangan Cair (Dana Upgrade Aman)'
-          : 'Kumpul Dana Upgrade Pabrik';
-      }
-    } else if (mode === 'RESTOCK_ED') {
-      advisedMfgPrice = mfgBestAsk >= mfgRec.breakEven ? roundCent(mfgBestAsk) : mfgRec.recommended;
-      advisedRawPrice = rawBestAsk >= rawRec.breakEven ? roundCent(rawBestAsk) : rawRec.recommended;
-      pricingStyle = 'Laku Cepat untuk Isi Stok Minuman';
-    } else {
-      advisedMfgPrice = Math.max(mfgBestAsk, mfgRec.targetPrice);
-      advisedRawPrice = Math.max(rawBestAsk, rawRec.targetPrice);
-      pricingStyle = 'Santai Kejar Margin Maksimal';
-    }
-
-    // Units needed to cover cash shortfall (total & train-only) + extra new listings needed beyond current best-ask listings
-    const netPerMfg = advisedMfgPrice * taxDiv;
-    const netPerRaw = advisedRawPrice * taxDiv;
-    const advisedMfgMarginPct =
-      mfgHppPerUnit > 0 && netPerMfg > 0 ? calcMarginPct(netPerMfg - mfgHppPerUnit, netPerMfg) : 0;
-    const advisedRawMarginPct =
-      rawHppPerUnit > 0 && netPerRaw > 0 ? calcMarginPct(netPerRaw - rawHppPerUnit, netPerRaw) : 0;
-
-    const mfgUnitsNeeded = goldShortfall > 0 && netPerMfg > 0 ? Math.ceil(goldShortfall / netPerMfg) : 0;
-    const rawUnitsNeeded = goldShortfall > 0 && netPerRaw > 0 ? Math.ceil(goldShortfall / netPerRaw) : 0;
-    const trainMfgUnitsNeeded = trainShortfall > 0 && netPerMfg > 0 ? Math.ceil(trainShortfall / netPerMfg) : 0;
-    const trainRawUnitsNeeded = trainShortfall > 0 && netPerRaw > 0 ? Math.ceil(trainShortfall / netPerRaw) : 0;
-    const extraMfgToList = assetGapAfterBestListings > 0 && netPerMfg > 0 ? Math.ceil(assetGapAfterBestListings / netPerMfg) : 0;
-    const extraRawToList = assetGapAfterBestListings > 0 && netPerRaw > 0 ? Math.ceil(assetGapAfterBestListings / netPerRaw) : 0;
-    const rawBuybackUnitsNeeded = goldShortfall > 0 && rawBuyback > 0 ? Math.ceil(goldShortfall / rawBuyback) : 0;
-
-    // Estimate market absorption speed (minutes to sell needed units at 24h market pace)
-    const mfgPerHour = mfgUnits24h / 24;
-    const rawPerHour = rawUnits24h / 24;
-    const estMfgSellMinutes = mfgUnitsNeeded > 0 && mfgPerHour > 0 ? Math.ceil((mfgUnitsNeeded / mfgPerHour) * 60) : 0;
-    const estTrainMfgSellMinutes =
-      trainMfgUnitsNeeded > 0 && mfgPerHour > 0 ? Math.ceil((trainMfgUnitsNeeded / mfgPerHour) * 60) : 0;
-    const estRawSellMinutes = rawUnitsNeeded > 0 && rawPerHour > 0 ? Math.ceil((rawUnitsNeeded / rawPerHour) * 60) : 0;
-
+    const reserve = opts.includeFactoryUpgrade ? opts.rawUpgradeStatus?.goldReserveNow || 0 : 0;
+    const balance = opts.goldNow - opts.nextTrainCostGold - reserve;
     return {
-      mode,
-      pricingStyle,
-      goldNow,
-      localBalance,
-      localGoldEq,
-      fxBuyGoldRate,
-      energyDrinks,
-      drinksRunwayDays,
-      isTrainingActive,
-      hoursLeft,
-      nextTrainCostGold,
-      upgradeReserveGold,
-      upgradeFullGold,
-      upgradeIsReady,
-      includeFactoryUpgrade,
-      rawUpgradeStatus,
-      totalRequiredGold,
-      trainShortfall,
-      trainShortfallCeil,
-      goldShortfall,
-      goldShortfallCeil,
-      activeListingsGoldAtBest,
-      activeListingsUndercutGold,
-      activeListingsTotalGold,
-      activeListingsCount,
-      hasUndercutListing,
-      totalLiquidAssetsGold,
-      totalAllAssetsGold,
-      listingsCoverTrain,
-      listingsCoverAllObligations,
-      assetGapAfterBestListings,
-      assetGapAfterBestListingsCeil,
-      safeEdSpendGold,
-      safeEdSpendGoldFloor,
-      safeEdBuyCount,
-      projectedEdSpendGold,
-      projectedEdSpendGoldFloor,
-      projectedEdBuyCount,
-      eucNeededForShortfall,
-      canCoverWithEuc,
-      advisedMfgPrice,
-      advisedRawPrice,
-      advisedMfgMarginPct,
-      advisedRawMarginPct,
-      fastMfgPrice,
-      fastRawPrice,
-      mfgUnitsNeeded,
-      rawUnitsNeeded,
-      trainMfgUnitsNeeded,
-      trainRawUnitsNeeded,
-      extraMfgToList,
-      extraRawToList,
-      rawBuybackUnitsNeeded,
-      estMfgSellMinutes,
-      estTrainMfgSellMinutes,
-      estRawSellMinutes
+      reserve, balance,
+      safeEdBuyCount: opts.edCostGold > 0 ? Math.floor(Math.max(0, balance) / opts.edCostGold) : null,
+      listed: opts.activeListingsTotalGold,
+      atBest: opts.activeListingsGoldAtBest,
+      count: opts.activeListingsCount
     };
   }
 
@@ -1943,11 +1608,12 @@
   }
 
   /**
-   * Multi-step sleep-aware training scheduler (WIB / UTC+7) balancing zero overnight idle
-   * with personal stat goals (Economy target, Merc Strength priority, Night Education slot).
+   * Multi-step sleep-aware training scheduler (local timezone aware) balancing zero overnight idle
+   * with flexible stat goals for any player level.
    */
   function calcTrainingSleepPlan(opts) {
-    const WIB_OFFSET_MS = 7 * 3600 * 1000;
+    const tzOffsetMin = Number.isFinite(Number(opts.tzOffsetMinutes)) ? Number(opts.tzOffsetMinutes) : 420;
+    const TZ_OFFSET_MS = tzOffsetMin * 60 * 1000;
     const nowMs = toNum(opts.nowMs, Date.now());
     const activeTraining = opts.activeTraining || null;
     const curStats = {
@@ -1962,22 +1628,29 @@
     }
 
     const durEnv = opts.durEnv || {};
-    const sleepMin = parseClockMinutes(opts.sleepTime, 22 * 60);
-    const wakeMin = parseClockMinutes(opts.wakeTime, 5 * 60 + 10);
+    const sleepMin = parseClockMinutes(opts.sleepTime, 22 * 60 + 30);
+    const wakeMin = parseClockMinutes(opts.wakeTime, 6 * 60);
     const sleepDurMin = wakeMin <= sleepMin ? 1440 - sleepMin + wakeMin : wakeMin - sleepMin;
-    const targetEco = Math.max(1, Math.floor(toNum(opts.targetEco, 190)));
-    const targetEdu = Math.max(1, Math.floor(toNum(opts.targetEdu, 190)));
-    const targetStr = Math.max(1, Math.floor(toNum(opts.targetStr, 300)));
+    const autoTarget = (cur) => Math.max(10, Math.ceil((cur + 15) / 10) * 10);
+    const targetEco =
+      opts.targetEco !== null && opts.targetEco !== undefined && opts.targetEco !== ''
+        ? Math.max(1, Math.floor(toNum(opts.targetEco, autoTarget(postStats.economy))))
+        : autoTarget(postStats.economy);
+    const targetEdu =
+      opts.targetEdu !== null && opts.targetEdu !== undefined && opts.targetEdu !== ''
+        ? Math.max(1, Math.floor(toNum(opts.targetEdu, autoTarget(postStats.education))))
+        : autoTarget(postStats.education);
+    const targetStr = Math.max(postStats.strength + 50, Math.floor(toNum(opts.targetStr, 300)));
     const allowNightEdu = opts.allowNightEdu !== undefined ? Boolean(opts.allowNightEdu) : true;
-    const dayFocus = opts.dayFocus || 'auto'; // 'auto' | 'strength_first' | 'economy_first' | 'anti_idle'
+    const dayFocus = opts.dayFocus || 'auto'; // 'auto' | 'strength_first' | 'economy_first' | 'education_first' | 'anti_idle'
 
-    const wibDayStartMs = (ms) => {
-      const shifted = ms + WIB_OFFSET_MS;
+    const localDayStartMs = (ms) => {
+      const shifted = ms + TZ_OFFSET_MS;
       const mod = ((shifted % 86400000) + 86400000) % 86400000;
-      return shifted - mod - WIB_OFFSET_MS;
+      return shifted - mod - TZ_OFFSET_MS;
     };
     const getWindow = (refMs) => {
-      const day0 = wibDayStartMs(refMs);
+      const day0 = localDayStartMs(refMs);
       const prevSleep = day0 - 86400000 + sleepMin * 60000;
       const prevWake = prevSleep + sleepDurMin * 60000;
       if (refMs < prevWake) return { sleepStartMs: prevSleep, wakeMs: prevWake };
@@ -2035,8 +1708,11 @@
     const candidates = [];
     const evalChain = (steps) => {
       const last = steps[steps.length - 1];
-      const sleepIdleMin = Math.max(0, Math.round((targetWakeMs - last.endMs) / 60000));
-      const spanMin = Math.max(1, (Math.max(targetWakeMs, last.endMs) - planStartMs) / 60000);
+      const reachedSleep = Boolean(last.isOvernight);
+      const sleepIdleMin = reachedSleep ? Math.max(0, Math.round((targetWakeMs - last.endMs) / 60000)) : 0;
+      const spanMin = reachedSleep
+        ? Math.max(1, (Math.max(targetWakeMs, last.endMs) - planStartMs) / 60000)
+        : Math.max(1, (last.endMs - planStartMs) / 60000);
       const activeMin = (last.endMs - planStartMs) / 60000;
       const efficiencyPct = Math.min(100, (activeMin / spanMin) * 100);
 
@@ -2045,8 +1721,8 @@
         if (st.key === 'strength') {
           const base =
             dayFocus === 'strength_first'
-              ? 34
-              : dayFocus === 'economy_first'
+              ? 36
+              : dayFocus === 'economy_first' || dayFocus === 'education_first'
               ? 16
               : dayFocus === 'anti_idle'
               ? 20
@@ -2059,7 +1735,7 @@
             sumGoal +=
               dayFocus === 'economy_first'
                 ? 48
-                : dayFocus === 'strength_first'
+                : dayFocus === 'strength_first' || dayFocus === 'education_first'
                 ? 18
                 : dayFocus === 'anti_idle'
                 ? 20
@@ -2068,7 +1744,9 @@
             sumGoal += -18;
           }
         } else {
-          if (st.isOvernight) {
+          if (dayFocus === 'education_first') {
+            sumGoal += st.targetLv <= targetEdu ? 46 : 22;
+          } else if (st.isOvernight) {
             sumGoal += st.targetLv <= targetEdu ? 28 : allowNightEdu ? 22 : -40;
           } else {
             sumGoal += st.targetLv <= targetEdu ? 12 : dayFocus === 'anti_idle' && allowNightEdu ? 6 : -42;
@@ -2076,12 +1754,19 @@
         }
       }
 
-      const idleWeight = dayFocus === 'anti_idle' ? 15 : dayFocus === 'economy_first' ? 5.5 : 9;
+      const idleWeight =
+        dayFocus === 'anti_idle' ? 15 : dayFocus === 'economy_first' || dayFocus === 'education_first' ? 5.5 : 9;
       const goalWeight = dayFocus === 'anti_idle' ? 1.5 : 2.5;
-      const overshootMin = Math.max(0, (last.endMs - targetWakeMs) / 60000);
-      const score = -sleepIdleMin * idleWeight + sumGoal * goalWeight + steps.length * 4 - overshootMin * 0.12;
+      const overshootMin = reachedSleep ? Math.max(0, (last.endMs - targetWakeMs) / 60000) : 0;
+      const score =
+        (reachedSleep ? 100000 : 0) -
+        sleepIdleMin * idleWeight +
+        sumGoal * goalWeight +
+        steps.length * 4 -
+        overshootMin * 0.12;
       candidates.push({
         steps,
+        reachedSleep,
         sleepIdleMin,
         efficiencyPct,
         totalGold: steps.reduce((a, b) => a + b.costGold, 0),
@@ -2091,8 +1776,9 @@
       });
     };
 
+    const maxDepth = 6;
     const dfs = (tMs, stats, steps) => {
-      if (steps.length >= 7) return;
+      if (steps.length >= maxDepth) return;
       for (const k of keys) {
         const targetLv = stats[k] + 1;
         const d = calcTrainingDurationSec({ ...durEnv, targetLevel: targetLv, education: stats.education });
@@ -2109,7 +1795,7 @@
           isOvernight
         };
         const nextSteps = steps.concat(step);
-        if (isOvernight) {
+        if (isOvernight || nextSteps.length >= maxDepth) {
           evalChain(nextSteps);
         } else {
           dfs(endMs, { ...stats, [k]: targetLv }, nextSteps);
@@ -2165,7 +1851,10 @@
       worstTrap,
       savedMinVsWorst,
       fullSleepEduLv,
-      fullSleepEduSec
+      fullSleepEduSec,
+      resolvedTargetEco: targetEco,
+      resolvedTargetEdu: targetEdu,
+      tzOffsetMin
     };
   }
 
@@ -2176,8 +1865,8 @@
   function clampToWakeTimeIfSleeping(targetMs, sleepTimeStr, wakeTimeStr, tzOffsetMinutes = 420) {
     if (!Number.isFinite(targetMs)) return { clampedMs: targetMs, wasSleeping: false, origMs: targetMs };
     const tzMs = (Number.isFinite(Number(tzOffsetMinutes)) ? Number(tzOffsetMinutes) : 420) * 60000;
-    const sleepMin = parseClockMinutes(sleepTimeStr, 22 * 60);
-    const wakeMin = parseClockMinutes(wakeTimeStr, 5 * 60 + 10);
+    const sleepMin = parseClockMinutes(sleepTimeStr, 22 * 60 + 30);
+    const wakeMin = parseClockMinutes(wakeTimeStr, 6 * 60);
     const sleepDurMin = wakeMin <= sleepMin ? 1440 - sleepMin + wakeMin : wakeMin - sleepMin;
     if (sleepDurMin <= 0 || sleepDurMin >= 1440) {
       return { clampedMs: targetMs, wasSleeping: false, origMs: targetMs };
@@ -2197,219 +1886,45 @@
     return { clampedMs: targetMs, wasSleeping: false, origMs: targetMs };
   }
 
-  /**
-   * Analyzes Global Market order-book queue depth, exact FIFO rank (price + queuedAt),
-   * estimated wait time to sell, and import-tax (>0%) landed-cost ranking & pricing strategy.
-   */
-  function calcMarketQueueStrategy(opts) {
-    const book = opts?.book || { orders: [], units24h: 0, bestAsk: 0, secondAsk: 0, depth: [] };
-    const orders = Array.isArray(book.orders) ? book.orders : [];
-    const units24h = Math.max(0, toNum(book.units24h, 0));
-    const unitsPerHour = units24h / 24;
-    const mySellerId = String(opts.mySellerId || '');
-    const myListings = Array.isArray(opts.myListings) ? opts.myListings : [];
-    const buyerImportTaxRate = Math.max(0, Math.min(0.8, toNum(opts.buyerImportTaxRate, 0)));
-    const myExemptForBuyer = opts.myExemptForBuyer !== undefined ? Boolean(opts.myExemptForBuyer) : true;
-    const hppPerUnit = Math.max(0, toNum(opts.hppPerUnit, 0));
-    const exportTaxRate = Math.max(0, Math.min(0.99, toNum(opts.exportTaxRate, 0)));
-    const taxDiv = Math.max(0.01, 1 - exportTaxRate);
-    const breakEven = hppPerUnit > 0 ? ceilCent(hppPerUnit / taxDiv) : 0;
-    const offerTaxTags = opts.offerTaxTags || {};
-    const wtoStateIds = opts.wtoStateIds || new Set();
-    const treatyStateIds = opts.treatyStateIds || new Set();
+  // Global trade follows citizenship, including when travelling (Parlamentum Book, markets-tax-fx).
+  function playerCountry(me, region, details = {}) {
+    const resident = region?.state || me?.region?.state;
+    const id = me?.citizenStateId || me?.citizenState?.id || resident?.id || region?.stateId;
+    const local = resident?.id === id ? resident : null;
+    const detail = details[id]?.state || details[id];
+    const country = { ...local, ...me?.citizenState, ...detail };
+    const bps = toNum(detail?.importTaxBps ?? me?.citizenState?.importTaxBps ?? local?.importTaxBps, NaN);
+    return { ...country, id, importRate: bps >= 0 && bps <= 10000 ? bps / 10000 : null };
+  }
 
-    const isOrderExempt = (ord) => {
-      if (buyerImportTaxRate <= 0) return true;
-      if (ord.isStateless) return false;
-      if (mySellerId && String(ord.sellerId || '') === mySellerId) return myExemptForBuyer;
-      const domTag = offerTaxTags[ord.id];
-      if (domTag === 'WTO' || domTag === 'TREATY') return true;
-      if (domTag === 'TAXED') return false;
-      if (ord.sellerWto || ord.hasTreaty || ord.isTaxFreeForViewer) return true;
-      if (ord.sellerStateId && (wtoStateIds.has(ord.sellerStateId) || treatyStateIds.has(ord.sellerStateId))) {
-        return true;
-      }
-      return false;
-    };
+  function landedPrice(order, country) {
+    if (order.apiLandedGold > 0) return order.apiLandedGold;
+    if (order.isTaxFreeForViewer) return order.priceGold;
+    const rate = Number.isFinite(order.importRate) ? order.importRate : country.importRate;
+    return rate == null ? NaN : order.priceGold * (1 + rate);
+  }
 
-    const landedOf = (priceGold, exempt, rate) => {
-      if (rate <= 0 || exempt) return priceGold;
-      return Math.round(priceGold * (1 + rate) * 10000) / 10000;
-    };
-
-    const buildRanked = (rate) => {
-      const list = orders.map((o) => {
-        const exempt = rate <= 0 ? true : isOrderExempt(o);
-        const landed = landedOf(o.priceGold, exempt, rate);
-        return { ...o, exempt, landed };
-      });
-      list.sort((a, b) => a.landed - b.landed || a.priceGold - b.priceGold || a.queuedAtMs - b.queuedAtMs);
-      return list;
-    };
-
-    const ranked = buildRanked(buyerImportTaxRate);
-    const ranked0 = buyerImportTaxRate > 0 ? buildRanked(0) : ranked;
-
-    const bestBaseAsk = orders.length ? orders[0].priceGold : toNum(book.bestAsk, 0);
-    const bestLanded = ranked.length ? ranked[0].landed : bestBaseAsk;
-    const bestOrderExempt = ranked.length ? ranked[0].exempt : true;
-
-    let wallUnitsAtBest = 0;
-    let wallOrdersAtBest = 0;
-    let taxedUnitsInBook = 0;
-    for (const o of ranked) {
-      if (!o.exempt) taxedUnitsInBook += o.remaining;
-      if (o.landed <= bestLanded + 0.0005) {
-        wallUnitsAtBest += o.remaining;
-        wallOrdersAtBest += 1;
-      }
-    }
-    const estWaitAtBestHours = unitsPerHour > 0 ? wallUnitsAtBest / unitsPerHour : Infinity;
-
-    const myQueueRows = [];
-    for (const mine of myListings) {
-      const qty = toNum(mine.remaining ?? mine.quantity, 0);
-      if (qty <= 0) continue;
-      const priceGold = centiToGold(mine.pricePerUnit, 0);
-      const qMs = Date.parse(mine.queuedAt || mine.createdAt || '') || Date.now();
-      const myLanded = landedOf(priceGold, myExemptForBuyer, buyerImportTaxRate);
-
-      let cheaperAheadUnits = 0;
-      let sameAheadUnits = 0;
-      let ordersAhead = 0;
-      let aheadTaxedSkipped = 0;
-      for (const o of ranked) {
-        if (o.id && mine.id && o.id === mine.id) continue;
-        if (o.landed < myLanded - 0.0005) {
-          cheaperAheadUnits += o.remaining;
-          ordersAhead += 1;
-        } else if (Math.abs(o.landed - myLanded) <= 0.0005 && o.queuedAtMs > 0 && o.queuedAtMs < qMs) {
-          sameAheadUnits += o.remaining;
-          ordersAhead += 1;
-        }
-      }
-
-      let ahead0Units = 0;
-      for (const o of ranked0) {
-        if (o.id && mine.id && o.id === mine.id) continue;
-        if (o.priceGold < priceGold - 0.0005) ahead0Units += o.remaining;
-        else if (Math.abs(o.priceGold - priceGold) <= 0.0005 && o.queuedAtMs > 0 && o.queuedAtMs < qMs) {
-          ahead0Units += o.remaining;
-        }
-      }
-      const totalAheadUnits = cheaperAheadUnits + sameAheadUnits;
-      if (buyerImportTaxRate > 0 && ahead0Units > totalAheadUnits) {
-        aheadTaxedSkipped = ahead0Units - totalAheadUnits;
-      }
-
-      const estStartHours = unitsPerHour > 0 ? totalAheadUnits / unitsPerHour : Infinity;
-      const estFullHours = unitsPerHour > 0 ? (totalAheadUnits + qty) / unitsPerHour : Infinity;
-      let status = 'FRONT';
-      if (cheaperAheadUnits > 0 && estStartHours > 8) status = 'STUCK';
-      else if (estStartHours > 18) status = 'STUCK';
-      else if (estStartHours > 6) status = 'SLOW';
-      else if (estStartHours > 2) status = 'OK';
-
-      myQueueRows.push({
-        id: mine.id || '',
-        qty,
-        priceGold,
-        myLanded,
-        rank: ordersAhead + 1,
-        totalOrders: Math.max(ranked.length, 1),
-        cheaperAheadUnits,
-        sameAheadUnits,
-        totalAheadUnits,
-        ahead0Units,
-        aheadTaxedSkipped,
-        estStartHours,
-        estFullHours,
-        status
-      });
-    }
-
-    const matchPriceRaw =
-      buyerImportTaxRate > 0 && !myExemptForBuyer
-        ? floorCent(bestLanded / (1 + buyerImportTaxRate))
-        : roundCent(bestLanded);
-    const matchPrice = Math.max(breakEven, matchPriceRaw);
-    const undercutPrice = matchPrice > 0.01 ? Math.max(breakEven, roundCent(matchPrice - 0.01)) : matchPrice;
-    const taxBeatPrice =
-      buyerImportTaxRate > 0 && bestBaseAsk > 0
-        ? Math.max(breakEven, floorCent(bestBaseAsk / (1 + buyerImportTaxRate) - 0.01))
-        : undercutPrice;
-    const wtoMaxPrice =
-      buyerImportTaxRate > 0 && bestBaseAsk > 0
-        ? floorCent(bestBaseAsk * (1 + buyerImportTaxRate) - 0.01)
-        : bestBaseAsk;
-
-    const marginAt = (p) => {
-      const net = p * taxDiv;
-      return hppPerUnit > 0 && net > 0 ? calcMarginPct(net - hppPerUnit, net) : 0;
-    };
-    const marginAtMatchPct = marginAt(matchPrice);
-    const marginAtUndercutPct = marginAt(undercutPrice);
-    const marginAtTaxBeatPct = marginAt(taxBeatPrice);
-    const marginAtWtoMaxPct = marginAt(wtoMaxPrice);
-    const marginDropPct = Math.max(0, marginAtMatchPct - marginAtUndercutPct);
-
-    let action = 'MATCH';
-    let headline = '';
-    let detail = '';
-    const canProfitablyUndercut =
-      undercutPrice < matchPrice &&
-      undercutPrice >= breakEven &&
-      (hppPerUnit <= 0 || (marginAtUndercutPct >= 15 && marginDropPct <= 6.5));
-
-    if (buyerImportTaxRate > 0 && !myExemptForBuyer && bestBaseAsk > 0 && taxBeatPrice <= breakEven) {
-      action = 'AVOID_TAX_WAR';
-      headline = `🚫 Jangan perang harga di pasar pajak impor ${Math.round(buyerImportTaxRate * 100)}%`;
-      detail = `Untuk menyalip penjual bebas pajak di ${bestBaseAsk.toFixed(2)} Emas, kamu harus turun ke ${taxBeatPrice.toFixed(2)} Emas (margin tinggal ${marginAtTaxBeatPct.toFixed(1)}%). Lebih untung tetap jual di ${bestBaseAsk.toFixed(2)} Emas menyasar pembeli 0% / sesama WTO & perjanjian dagang!`;
-    } else if (buyerImportTaxRate > 0 && myExemptForBuyer && !bestOrderExempt && wtoMaxPrice > bestBaseAsk) {
-      action = 'WTO_HOLD';
-      headline = `🏆 Manfaatkan Bebas Pajak (WTO/Dagang) — Tidak perlu ikut banting harga!`;
-      detail = `Penjual termurah (${bestBaseAsk.toFixed(2)} Emas) kena pajak impor ${Math.round(buyerImportTaxRate * 100)}% (biaya akhir ${(bestBaseAsk * (1 + buyerImportTaxRate)).toFixed(3)} Emas). Karena kamu bebas pajak, sampai ${wtoMaxPrice.toFixed(2)} Emas (margin ${marginAtWtoMaxPct.toFixed(1)}%) tetap LEBIH MURAH bagi pembeli!`;
-    } else if (estWaitAtBestHours >= 4 && canProfitablyUndercut) {
-      action = 'UNDERCUT';
-      headline = `⚡ Potong −0,01 ke ${undercutPrice.toFixed(2)} Emas (Tembok antrian tebal!)`;
-      detail = `Antrian di ${matchPrice.toFixed(2)} Emas menumpuk ${Math.round(wallUnitsAtBest).toLocaleString('id-ID')} unit (~${estWaitAtBestHours.toFixed(1)} jam tunggu giliran). Turun −0,01 ke ${undercutPrice.toFixed(2)} Emas cuma pangkas margin ${marginDropPct.toFixed(1)}% (sisa ${marginAtUndercutPct.toFixed(1)}%), langsung jadi Antrian #1!`;
-    } else if (estWaitAtBestHours >= 4 && !canProfitablyUndercut) {
-      action = 'MATCH';
-      headline = `⏳ Antre di ${matchPrice.toFixed(2)} Emas (Jangan potong −0,01!)`;
-      detail = `Antrian memang tebal (${Math.round(wallUnitsAtBest).toLocaleString('id-ID')} unit ≈ ${Number.isFinite(estWaitAtBestHours) ? estWaitAtBestHours.toFixed(1) : '—'} jam), tapi turun −0,01 akan memotong margin terlalu dalam (turun ${marginDropPct.toFixed(1)}% ke ${marginAtUndercutPct.toFixed(1)}%). Lebih baik antre sabar atau olah jadi barang jadi!`;
-    } else {
-      action = 'MATCH';
-      headline = `✅ Pasang di ${matchPrice.toFixed(2)} Emas (Antrian depan masih tipis)`;
-      detail = `Tembok di ${matchPrice.toFixed(2)} Emas cuma ${Math.round(wallUnitsAtBest).toLocaleString('id-ID')} unit (${Number.isFinite(estWaitAtBestHours) ? `~${estWaitAtBestHours < 1 ? `${Math.max(1, Math.round(estWaitAtBestHours * 60))} mnt` : `${estWaitAtBestHours.toFixed(1)} jam`}` : 'cepat'} laku). Tidak perlu banting harga!`;
-    }
-
-    return {
-      totalOrders: ranked.length,
-      units24h,
-      unitsPerHour,
-      buyerImportTaxRate,
-      myExemptForBuyer,
-      bestBaseAsk,
-      bestLanded,
-      bestOrderExempt,
-      wallUnitsAtBest,
-      wallOrdersAtBest,
-      estWaitAtBestHours,
-      taxedUnitsInBook,
-      myQueueRows,
-      matchPrice,
-      undercutPrice,
-      taxBeatPrice,
-      wtoMaxPrice,
-      marginAtMatchPct,
-      marginAtUndercutPct,
-      marginAtTaxBeatPct,
-      marginAtWtoMaxPct,
-      marginDropPct,
-      action,
-      headline,
-      detail
-    };
+  function calcMarketQueueStrategy(book, country, listings = [], sellerId) {
+    const orders = (book.orders || []).map(o => ({ ...o, cost: landedPrice(o, country) }));
+    const known = orders.length > 0 && orders.every(o => Number.isFinite(o.cost));
+    orders.sort((a, b) => a.cost - b.cost || a.queuedAtMs - b.queuedAtMs);
+    const best = known ? orders[0].cost : NaN;
+    const units24h = book.units24h || 0;
+    const volume = list => list.reduce((sum, o) => sum + o.remaining, 0);
+    const front = known ? volume(orders.filter(o => o.cost <= best + 1e-8)) : NaN;
+    const wait = units => units24h > 0 ? units * 24 / units24h : NaN;
+    const mine = listings.map(item => {
+      const row = orders.find(o => o.id && o.id === item.id);
+      const price = centiToGold(item.pricePerUnit);
+      const cost = row?.cost ?? landedPrice({ priceGold: price }, country);
+      const at = row?.queuedAtMs || Date.parse(item.queuedAt || item.createdAt);
+      const ahead = known && at && Number.isFinite(cost) ? volume(orders.filter(o => o !== row &&
+        (o.cost < cost - 1e-8 || (Math.abs(o.cost - cost) < 1e-8 && o.queuedAtMs < at)))) : NaN;
+      return { price, ahead, hours: wait(ahead) };
+    });
+    const purchase = orders.find(o => !sellerId || o.sellerId !== sellerId);
+    return { units24h, front, hours: wait(front), mine, best,
+      buyPrice: known && purchase ? purchase.cost : NaN };
   }
 
   return {
@@ -2477,6 +1992,9 @@
     calcTrainingDurationSec,
     calcTrainingSleepPlan,
     clampToWakeTimeIfSleeping,
+    factoryInputCost,
+    playerCountry,
+    landedPrice,
     calcMarketQueueStrategy
   };
 });
@@ -2493,7 +2011,7 @@
   pageWin.__PARLAMENTUM_HELPER_LOADED__ = true;
 
   const Core = (typeof globalThis !== 'undefined' && globalThis.ParlamentumHelperCore) || window.ParlamentumHelperCore;
-  const VERSION = '1.10.0';
+  const VERSION = '1.11.0';
   const STORAGE_KEY = 'parlamentum_helper_prefs_v1';
   const HEADERS_KEY = 'parlamentum_helper_auth_hdrs_v2';
   const TR_CACHE_KEY = 'parlamentum_helper_tr_cache_v1';
@@ -2542,39 +2060,37 @@
     return `${sign}${fmtDec(pctVal, digits)}%`;
   }
 
+  function getLocalTzInfo() {
+    return { tz: 'Asia/Jakarta', offsetMin: 420, label: 'WIB' };
+  }
+
   function formatWibClock(targetMs, nowMs = Date.now()) {
     if (!Number.isFinite(targetMs)) return '';
+    const info = getLocalTzInfo();
     try {
-      const tz = 'Asia/Jakarta';
-      const timeFmt = new Intl.DateTimeFormat('id-ID', {
-        timeZone: tz,
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: false
-      });
-      const dayFmt = new Intl.DateTimeFormat('en-CA', {
-        timeZone: tz,
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit'
-      });
+      const fmtOpts = { hour: '2-digit', minute: '2-digit', hour12: false };
+      const dayOpts = { year: 'numeric', month: '2-digit', day: '2-digit' };
+      if (info.tz) {
+        fmtOpts.timeZone = info.tz;
+        dayOpts.timeZone = info.tz;
+      }
+      const timeFmt = new Intl.DateTimeFormat('id-ID', fmtOpts);
+      const dayFmt = new Intl.DateTimeFormat('en-CA', dayOpts);
       const clock = timeFmt.format(new Date(targetMs)).replace(':', '.');
       const nowDay = dayFmt.format(new Date(nowMs));
       const targetDay = dayFmt.format(new Date(targetMs));
-      if (targetDay === nowDay) return `${clock} WIB`;
+      if (targetDay === nowDay) return `${clock} ${info.label}`;
       const tomorrowDay = dayFmt.format(new Date(nowMs + 86400 * 1000));
-      if (targetDay === tomorrowDay) return `besok ${clock} WIB`;
-      const shortDate = new Intl.DateTimeFormat('id-ID', {
-        timeZone: tz,
-        day: 'numeric',
-        month: 'short'
-      }).format(new Date(targetMs));
-      return `${shortDate} ${clock} WIB`;
+      if (targetDay === tomorrowDay) return `besok ${clock} ${info.label}`;
+      const shortOpts = { day: 'numeric', month: 'short' };
+      if (info.tz) shortOpts.timeZone = info.tz;
+      const shortDate = new Intl.DateTimeFormat('id-ID', shortOpts).format(new Date(targetMs));
+      return `${shortDate} ${clock} ${info.label}`;
     } catch (_) {
-      const d = new Date(targetMs + 7 * 3600 * 1000);
+      const d = new Date(targetMs + info.offsetMin * 60000);
       const hh = String(d.getUTCHours()).padStart(2, '0');
       const mm = String(d.getUTCMinutes()).padStart(2, '0');
-      return `${hh}.${mm} WIB`;
+      return `${hh}.${mm} ${info.label}`;
     }
   }
 
@@ -2757,22 +2273,14 @@
   }
 
   function authHeaderSummary() {
-    const keys = Object.keys(authHeaders).filter((k) => k !== 'content-type' && k !== 'accept');
-    if (keys.length === 0) return 'belum tertangkap';
-    return keys
-      .map((k) => {
-        const v = authHeaders[k] || '';
-        const preview = k === 'authorization' ? `${v.split(' ')[0]} …` : `${v.slice(0, 6)}…`;
-        return `${k} (${preview})`;
-      })
-      .join(', ');
+    return hasUsableAuth() ? 'terhubung' : 'menunggu data game';
   }
 
   loadStoredHeaders();
 
   // ---- Live Store ----
   const prefs = loadPrefs();
-  const VALID_TABS = new Set(['prod', 'profit', 'combat', 'chat']);
+  const VALID_TABS = new Set(['prod', 'profit', 'workers', 'train', 'combat', 'chat', 'settings']);
   const state = {
     open: Boolean(prefs.open),
     activeTab: VALID_TABS.has(prefs.activeTab) ? prefs.activeTab : 'prod',
@@ -2800,35 +2308,28 @@
     fxRaw: null,
     localAndFx: { localBest: {}, bestLocalPerGold: 0, bestSellGoldToLocal: 0, mintRate: 10 },
     workforceByCompanyId: {},
-    activeCompanyPageId: '',
+    fxByCurrency: {},
     wageFxMode: prefs.wageFxMode || 'fx_sell', // 'fx_sell' (jual Emas -> EUC) | 'mint' (Bank 10 EUC/g) | 'fx_buy' (beli Emas)
     selectedWorkforceCompanyId: prefs.selectedWorkforceCompanyId || '',
     nextTrainTargetStat: prefs.nextTrainTargetStat || 'auto', // 'auto' | 'economy' | 'education' | 'strength'
     sleepTime: prefs.sleepTime || '22:00',
     wakeTime: prefs.wakeTime || '05:10',
-    targetEco: Core.toNum(prefs.targetEco, 190),
-    targetEdu: Core.toNum(prefs.targetEdu, 190),
+    targetEco: prefs.targetEco === undefined ? 190 : Core.toNum(prefs.targetEco, null),
+    targetEdu: prefs.targetEdu === undefined ? 190 : Core.toNum(prefs.targetEdu, null),
     allowNightEdu: prefs.allowNightEdu !== undefined ? Boolean(prefs.allowNightEdu) : true,
-    trainDayFocus: prefs.trainDayFocus || 'auto', // 'auto' | 'strength_first' | 'economy_first' | 'anti_idle'
+    trainDayFocus: prefs.trainDayFocus || 'auto', // 'auto' | 'strength_first' | 'economy_first' | 'education_first' | 'anti_idle'
     includeFactoryUpgrade: prefs.includeFactoryUpgrade !== undefined ? Boolean(prefs.includeFactoryUpgrade) : true,
     minOvertimeMarginPct: Core.toNum(prefs.minOvertimeMarginPct, 20),
     trainNotifyEnabled: Boolean(prefs.trainNotifyEnabled),
-    queueItemMode: prefs.queueItemMode || 'mfg', // 'mfg' | 'raw'
-    queueSimImportTax: prefs.queueSimImportTax || 'auto', // 'auto' | '0' | '5' | '10' | '15'
-    queueMyExempt: prefs.queueMyExempt !== undefined ? Boolean(prefs.queueMyExempt) : true,
-    gmOfferTaxTags: {},
-    gmWtoStateIds: new Set(),
-    gmTreatyStateIds: new Set(),
     domScrapedDrinks: Core.toNum(prefs.lastKnownDrinks, null),
     domScrapedLocalBalance: Core.toNum(prefs.lastKnownLocalBalance, null),
     endpointStatus: {},
 
     selectedRawCompanyId: prefs.selectedRawCompanyId || '',
     selectedMfgCompanyId: prefs.selectedMfgCompanyId || '',
-    customEnergyValue: Core.toNum(prefs.customEnergyValue, 15000),
+    customEnergyValue: prefs.customEnergyValue === undefined ? 15000 : Core.toNum(prefs.customEnergyValue, null),
     edCostGold: Core.toNum(prefs.edCostGold, 0.1),
     targetPct: Core.toNum(prefs.targetPct, 35),
-    assumeWtoBuyer: prefs.assumeWtoBuyer !== undefined ? Boolean(prefs.assumeWtoBuyer) : false,
     combatRegionSlug: prefs.combatRegionSlug || '',
     combatEnergyMode: prefs.combatEnergyMode || 'bar',
     combatCustomEnergy: Core.toNum(prefs.combatCustomEnergy, 300),
@@ -2861,7 +2362,6 @@
       mfgLevel: '',
       productionTaxPct: '',
       exportTaxPct: '',
-      importTaxPct: '',
       rawPriceGold: '',
       mfgPriceGold: '',
       isPremium: 'auto',
@@ -2985,8 +2485,13 @@
     } else if (pathname.startsWith('/api/fx/') && pathname.split('/').length === 4) {
       const seg = pathname.split('/')[3];
       if (seg && seg !== 'pulse' && seg !== 'mine') {
-        state.fxRaw = data;
-        state.localAndFx = Core.parseLocalMarketAndFx(state.localMarketRaw, state.fxRaw);
+        const code = decodeURIComponent(seg);
+        state.fxByCurrency[code] = Core.parseLocalMarketAndFx(null, data);
+        const region = getRegionDetailForId(state.me?.regionId);
+        if (code === Core.playerCountry(state.me, region, state.stateDetails).currencyCode) {
+          state.fxRaw = data;
+          state.localAndFx = Core.parseLocalMarketAndFx(state.localMarketRaw, data);
+        }
         markEndpoint('fx', true);
       }
     } else if (/^\/api\/company\/([^/]+)\/workforce$/.test(pathname)) {
@@ -2994,7 +2499,6 @@
       if (m && m[1]) {
         const cid = decodeURIComponent(m[1]);
         state.workforceByCompanyId[cid] = data;
-        state.activeCompanyPageId = cid;
         markEndpoint('workforce', true);
       }
     } else if (pathname.startsWith('/api/messages') || pathname.startsWith('/api/chat')) {
@@ -3295,6 +2799,17 @@
     const style = document.createElement('style');
     style.id = 'ph-chat-styles';
     style.textContent = `
+      .ph-wf-badge, .ph-wf-summary {
+        grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline;
+        gap: 3px 14px; color: #a8b8cd; font: 12px/1.45 "Segoe UI", system-ui, sans-serif;
+        font-variant-numeric: tabular-nums; text-transform: none; letter-spacing: normal;
+      }
+      .ph-wf-summary { padding: 9px 8px; border-bottom: 1px solid #233044; }
+      .ph-wf-summary strong { font-size: 13px; color: #e4eaf2; }
+      .ph-wf-badge { margin: 1px 0 1px 32px; }
+      .ph-wf-badge .pos { color: #68d8b1; }
+      .ph-wf-badge .neg { color: #ff9299; }
+      @media (max-width: 639px) { .ph-wf-badge { margin-left: 0; } }
       .ph-msg-tr-btn {
         display: inline-flex; align-items: center; justify-content: center;
         margin-left: 5px; padding: 1px 5px; border-radius: 5px;
@@ -3346,7 +2861,7 @@
       .ph-art-bar {
         display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
         margin-top: 14px; padding: 8px 11px; border-radius: 10px;
-        background: linear-gradient(135deg, rgba(15,23,42,0.92), rgba(23,35,58,0.92));
+        background: #101927;
         border: 1px solid rgba(245,158,11,0.38);
         font: 600 12px/1.3 Inter, system-ui, sans-serif; color: #e2e8f0;
       }
@@ -3408,7 +2923,7 @@
       .ph-editor-tr-bar {
         display: flex; align-items: center; gap: 5px; flex-wrap: wrap;
         margin: 0 0 10px; padding: 7px 10px; border-radius: 10px;
-        background: linear-gradient(135deg, rgba(13,21,36,0.94), rgba(20,31,52,0.94));
+        background: #101927;
         border: 1px solid rgba(245,158,11,0.4);
         font: 600 11.5px/1.3 Inter, system-ui, sans-serif; color: #e2e8f0;
       }
@@ -3572,7 +3087,7 @@
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'ph-msg-tr-btn';
-      btn.textContent = '🌐';
+      btn.textContent = 'Terjemah';
       btn.title = 'Terjemahkan pesan ini ke Bahasa Indonesia';
       btn.addEventListener('click', (e) => {
         e.preventDefault();
@@ -3582,12 +3097,12 @@
         btn.textContent = '…';
         translateText(curText, 'auto', 'id', true)
           .then((res) => {
-            btn.textContent = '🌐';
+            btn.textContent = 'Terjemah';
             if (res && res.translated) renderTranslationUnderMessage(trHost, res, true);
           })
           .catch(() => {
             btn.textContent = '!';
-            setTimeout(() => { btn.textContent = '🌐'; }, 1500);
+            setTimeout(() => { btn.textContent = 'Terjemah'; }, 1500);
           });
       });
       btnParent.appendChild(btn);
@@ -3624,7 +3139,7 @@
     if (sel) sel.value = lang;
     const goBtn = bar.querySelector('.ph-c-go');
     if (goBtn) {
-      const prefix = goBtn.dataset.prefix || '🌐 Terjemahkan ke';
+      const prefix = goBtn.dataset.prefix || 'Terjemahkan ke';
       goBtn.textContent = `${prefix} ${Core.langShortLabel(lang)} (Alt+T)`;
     }
   }
@@ -3707,7 +3222,7 @@
     hideBtn.type = 'button';
     hideBtn.className = 'ph-c-hide';
     hideBtn.textContent = '✕ Sembunyikan';
-    hideBtn.title = 'Sembunyikan fitur translate agar tampilan kembali normal (bisa dimunculkan lagi lewat tombol 🌐 di kanan bawah atau Alt+Shift+T)';
+    hideBtn.title = 'Sembunyikan fitur translate agar tampilan kembali normal (bisa dimunculkan lagi lewat tombol di kanan bawah atau Alt+Shift+T)';
     hideBtn.addEventListener('click', () => setTranslateUiHidden(true));
     bar.appendChild(hideBtn);
 
@@ -3822,7 +3337,7 @@
     bar.className = 'ph-editor-tr-bar';
 
     const lbl = document.createElement('span');
-    lbl.textContent = '✍️ Tulis Artikel Bahasa Asing:';
+    lbl.textContent = 'Tulis Artikel Bahasa Asing:';
     lbl.style.fontWeight = '800';
     lbl.style.color = '#fde68a';
     bar.appendChild(lbl);
@@ -3859,7 +3374,7 @@
     const goBtn = document.createElement('button');
     goBtn.type = 'button';
     goBtn.className = 'ph-c-btn go ph-c-go';
-    goBtn.dataset.prefix = '🌐 Terjemahkan Judul & Isi ke';
+    goBtn.dataset.prefix = 'Terjemahkan Judul & Isi ke';
     goBtn.title = 'Terjemahkan Judul & Isi Artikel dari Bahasa Indonesia ke bahasa pilihan (Shortcut: Alt+T)';
     bar.appendChild(goBtn);
 
@@ -3878,7 +3393,7 @@
     hideBtn.type = 'button';
     hideBtn.className = 'ph-c-hide';
     hideBtn.textContent = '✕ Sembunyikan';
-    hideBtn.title = 'Sembunyikan fitur translate (Alt+Shift+T atau tombol 🌐 di kanan bawah untuk memunculkan lagi)';
+    hideBtn.title = 'Sembunyikan fitur translate (Alt+Shift+T atau tombol di kanan bawah untuk memunculkan lagi)';
     hideBtn.addEventListener('click', () => setTranslateUiHidden(true));
     bar.appendChild(hideBtn);
 
@@ -4071,7 +3586,7 @@
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'ph-art-btn';
-    btn.textContent = '🌐 Terjemahkan Artikel ke Indonesia';
+    btn.textContent = 'Terjemahkan Artikel ke Indonesia';
 
     const badge = document.createElement('span');
     badge.className = 'ph-art-badge';
@@ -4087,7 +3602,7 @@
     hideArtBtn.className = 'ph-c-hide';
     hideArtBtn.style.marginLeft = 'auto';
     hideArtBtn.textContent = '✕ Sembunyikan';
-    hideArtBtn.title = 'Sembunyikan tombol translate agar tampilan normal (klik 🌐 di kanan bawah atau Alt+Shift+T untuk memunculkan lagi)';
+    hideArtBtn.title = 'Sembunyikan tombol translate agar tampilan normal (klik di kanan bawah atau Alt+Shift+T untuk memunculkan lagi)';
     hideArtBtn.addEventListener('click', () => setTranslateUiHidden(true));
 
     bar.append(btn, badge, status, hideArtBtn);
@@ -4107,7 +3622,7 @@
         if (translatedTitleEl) translatedTitleEl.style.display = showingTranslated ? '' : 'none';
         btn.textContent = showingTranslated
           ? '↩ Tampilkan Bahasa Asli'
-          : '🌐 Tampilkan Terjemahan Indonesia';
+          : 'Tampilkan Terjemahan Indonesia';
         btn.classList.toggle('alt', showingTranslated);
         status.textContent = showingTranslated
           ? `Menampilkan terjemahan Indonesia`
@@ -4116,7 +3631,7 @@
       }
 
       btn.disabled = true;
-      btn.textContent = '⏳ Mendeteksi bahasa & menerjemahkan…';
+      btn.textContent = 'Mendeteksi bahasa & menerjemahkan…';
       status.textContent = 'Memproses judul & isi artikel…';
 
       try {
@@ -4173,7 +3688,7 @@
         if (normDetected === 'id') {
           status.textContent = 'Artikel ini sudah berbahasa Indonesia.';
           btn.disabled = false;
-          btn.textContent = '🌐 Terjemahkan Artikel ke Indonesia';
+          btn.textContent = 'Terjemahkan Artikel ke Indonesia';
           return;
         }
 
@@ -4223,7 +3738,7 @@
         status.textContent = `Selesai diterjemahkan (${totalCount} bagian).`;
       } catch (_) {
         btn.disabled = false;
-        btn.textContent = '🌐 Coba Terjemahkan Lagi';
+        btn.textContent = 'Coba Terjemahkan Lagi';
         status.textContent = 'Gagal menghubungi layanan terjemahan, coba klik lagi.';
       }
     }
@@ -4241,7 +3756,7 @@
       const btnAll = document.createElement('button');
       btnAll.type = 'button';
       btnAll.className = 'ph-comments-tr-btn';
-      btnAll.textContent = '🌐 Terjemahkan Semua Komentar';
+      btnAll.textContent = 'Terjemahkan Semua Komentar';
       btnAll.addEventListener('click', () => {
         const items = section.querySelectorAll('div[data-testid="comment-item"]');
         items.forEach((item) => {
@@ -4261,7 +3776,7 @@
       header.appendChild(btnAll);
     }
 
-    // Also process each comment item (manual 🌐 button + auto-translate foreign comments)
+    // Also process each comment item (manual button + auto-translate foreign comments)
     section.querySelectorAll('div[data-testid="comment-item"]').forEach((item) => {
       const p = item.querySelector('p.whitespace-pre-wrap') || item.querySelector('p');
       if (!p) return;
@@ -4273,7 +3788,7 @@
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'ph-msg-tr-btn';
-        btn.textContent = '🌐';
+        btn.textContent = 'Terjemah';
         btn.title = 'Terjemahkan komentar ini ke Bahasa Indonesia';
         btn.addEventListener('click', (e) => {
           e.preventDefault();
@@ -4281,12 +3796,12 @@
           btn.textContent = '…';
           translateText(text, 'auto', 'id', true)
             .then((res) => {
-              btn.textContent = '🌐';
+              btn.textContent = 'Terjemah';
               if (res && res.translated) renderTranslationUnderMessage(item, res, true);
             })
             .catch(() => {
               btn.textContent = '!';
-              setTimeout(() => { btn.textContent = '🌐'; }, 1400);
+              setTimeout(() => { btn.textContent = 'Terjemah'; }, 1400);
             });
         });
         tools.appendChild(btn);
@@ -4331,7 +3846,7 @@
       }
       if (!etaMs) continue;
 
-      const labelText = `🕒 Selesai ${formatWibClock(etaMs)}`;
+      const labelText = `Selesai ${formatWibClock(etaMs)}`;
       // Remove any stray duplicate badges inside the same stat block
       const statCard = row.parentElement;
       const existing = [...statCard.querySelectorAll('.ph-train-eta.active-eta')];
@@ -4367,101 +3882,117 @@
     });
   }
 
-  function getEffectiveWageFxRate() {
-    const fx = state.localAndFx;
-    if (state.wageFxMode === 'mint') return fx.mintRate || 10;
-    if (state.wageFxMode === 'fx_buy') return fx.bestLocalPerGold || fx.bestSellGoldToLocal || fx.mintRate || 10;
-    // Default 'fx_sell': best rate selling Gold -> EUC on FX (or Bank mintRate 10 if FX not loaded)
-    return fx.bestSellGoldToLocal || fx.bestLocalPerGold || fx.mintRate || 10;
-  }
-
   function buildWorkforceSummaryForCompany(companyId, snap) {
-    if (!companyId) return null;
     const wf = state.workforceByCompanyId[companyId];
-    if (!wf || !Array.isArray(wf.workers)) return null;
-    const comp = state.companies.find((c) => c.id === companyId) || snap.rawCompany;
-    if (!comp) return null;
-
+    const comp = state.companies.find(c => c.id === companyId);
+    if (!comp || !Array.isArray(wf?.workers)) return null;
     const isRaw = Core.isCompanyRaw(comp);
-    const prodItem = String(comp.produces || (isRaw ? 'IRON_RAW' : 'WEAPON')).toUpperCase();
+    const item = String(comp.produces || '').toUpperCase();
     const tier = String(comp.tier || 'T1').toUpperCase();
-    const slotKey = `${prodItem}:${tier}`;
-    const itemName = Core.itemDisplayName(prodItem, tier);
-    const marketPrice =
-      slotKey === snap.rawSlotKey
-        ? snap.rawPriceGold
-        : slotKey === snap.mfgSlotKey
-        ? snap.mfgPriceGold
-        : state.globalBook[slotKey]?.bestAsk || 0;
-    const netSellPriceGold = marketPrice * (1 - snap.taxes.effectiveExportTaxRate);
-    const req = isRaw ? { rawItem: '', unitsPerOutput: 0 } : Core.getRawInputForProduct(prodItem, tier);
-    const rawSlot = req.rawItem ? `${req.rawItem}:T1` : snap.rawSlotKey;
-    const rawPriceGold = rawSlot === snap.rawSlotKey ? snap.rawPriceGold : state.globalBook[rawSlot]?.bestAsk || snap.rawPriceGold;
-
+    const marketPrice = (state.globalBook[`${item}:${tier}`] || state.globalBook[item])?.bestAsk;
+    const country = snap.taxes.country;
+    const materialCost = isRaw ? 0 : Core.factoryInputCost(item, tier, state.globalBook, country, state.me?.id);
+    const region = getRegionDetailForId(comp.regionId) || comp.region;
+    const factoryState = region?.state;
+    const detail = state.stateDetails[factoryState?.id || region?.stateId];
+    const prodBps = region?.productionTaxBps ?? factoryState?.productionTaxBps ?? detail?.productionTaxBps ?? detail?.state?.productionTaxBps;
+    const currency = wf.totals?.wageCurrency || factoryState?.currencyCode || country.currencyCode;
+    const fx = state.fxByCurrency[currency];
+    const quote = state.wageFxMode === 'fx_buy' ? fx?.bestLocalPerGold : fx?.bestSellGoldToLocal;
+    const useBank = state.wageFxMode === 'mint' || !quote;
+    const localPerGold = useBank ? fx?.mintRate || 10 : quote;
+    const fxSource = useBank ? 'bank' : state.wageFxMode === 'fx_buy' ? 'beli emas' : 'jual emas';
     const analysis = Core.calcWorkforceAnalysis({
-      workforce: wf,
-      ownerId: state.me?.id || '',
-      isRaw,
-      productionTaxRate: snap.taxes.prodTaxRate,
-      netSellPriceGold,
-      rawPerMfg: req.unitsPerOutput,
-      rawPriceGold,
-      localPerGold: getEffectiveWageFxRate(),
-      currencyCode: snap.taxes.currencyCode
+      workforce: wf, ownerId: comp.ownerId || state.me?.id, isRaw,
+      productionTaxRate: Core.bpsToRate(prodBps, NaN),
+      netSellPriceGold: marketPrice * (1 - Core.bpsToRate(country.exportTaxBps, NaN)),
+      materialCostGold: materialCost, localPerGold, currencyCode: currency
     });
-
-    return { comp, isRaw, itemName, marketPrice, netSellPriceGold, analysis };
+    return { itemName: Core.itemDisplayName(item, tier), marketPrice, analysis, fxSource };
   }
 
-  // /company inline overlay removed per user preference; workforce data stays cleanly inside HUD Tab Untung.
-  function cleanupCompanyWorkforceOverlay() {
-    try {
-      document.querySelectorAll('.ph-wf-summary, .ph-wf-badge').forEach((n) => n.remove());
-    } catch (_) {}
+  function pageCompanyId() {
+    if (!location.pathname.startsWith('/company')) return '';
+    return document.querySelector('[role="tab"][aria-selected="true"][data-testid^="company-card-"]')
+      ?.getAttribute('data-testid').slice('company-card-'.length) || '';
   }
 
-  // Learns live WTO / Trade Treaty / Taxed tags per offer & sellerState from /global-market DOM rows
-  function scrapeGlobalMarketTaxTagsFromDom() {
-    if (!window.location.pathname.startsWith('/global-market')) return;
-    try {
-      let changed = false;
-      const nodes = document.querySelectorAll('span[data-testid^="gm-buy-breakdown-"]');
-      if (!nodes.length) return;
-      const stateByOfferId = new Map();
-      for (const b of Object.values(state.globalBook)) {
-        for (const o of b.orders || []) {
-          if (o.id && o.sellerStateId) stateByOfferId.set(o.id, o.sellerStateId);
-        }
+  function workerLabels(r, currency) {
+    if (r.mode === 'OWNER') return { status: 'Pemilik', limit: 'Di luar total pekerja', tone: '' };
+    if (!r.active) return { status: 'Belum bekerja', limit: '', tone: '' };
+    const p = r.profitGold;
+    const tone = p > 1e-8 ? 'pos' : p < -1e-8 ? 'neg' : '';
+    const status = !Number.isFinite(p) ? 'Laba belum tersedia' : tone === '' ? 'Impas'
+      : `${tone === 'pos' ? 'Untung' : 'Rugi'} ${fmtEmas(Math.abs(p), Math.abs(p) < 0.01 ? 4 : 2)}`;
+    const cash = r.maxWage == null ? '—' : `${fmtDec(r.maxWage)} ${currency} / 10 energi`;
+    const share = r.mode === 'SHARE' || r.mode === 'MIXED';
+    const shareLimit = r.maxShare == null ? '—' : r.maxShare < 10 ? 'di bawah minimum' : r.maxShare + '%';
+    const base = r.maxBase == null ? '' : ` · Dasar ≈ ${fmtDec(r.maxBase)} ${currency}`;
+    const limit = r.noCashMargin ? 'Biaya bahan melebihi hasil' : share ? `Bagi hasil agar untung ${r.maxShare >= 10 ? "≤ " : ""}${shareLimit} · Gaji maks. ${cash}` : `Gaji maks. ${cash}${base}`;
+    return { status, limit, tone };
+  }
+
+  function workerSummary(a) {
+    if (!a.count) return 'Belum ada laba yang bisa dihitung';
+    return `Estimasi 7 hari · ${fmtSignedEmas(a.profitGold)} · ${a.losses} dari ${a.count} pekerja rugi`;
+  }
+
+  function updateWorkforcePage(s) {
+    const id = pageCompanyId();
+    const info = id && buildWorkforceSummaryForCompany(id, s);
+    const a = info?.analysis;
+    const keep = new Set();
+    function put(parent, cls, html, before = null) {
+      let node = parent.querySelector(':scope > .' + cls);
+      if (!node) {
+        node = document.createElement('div');
+        node.className = cls;
+        parent.insertBefore(node, before);
       }
-      for (const el of nodes) {
-        const tid = el.getAttribute('data-testid') || '';
-        const offerId = tid.replace('gm-buy-breakdown-', '');
-        if (!offerId) continue;
-        const txt = (el.textContent || '').toLowerCase();
-        let tag = '';
-        if (txt.includes('wto') || txt.includes('kerja sama') || txt.includes('cooperation')) tag = 'WTO';
-        else if (txt.includes('perjanjian dagang') || txt.includes('trade treaty') || txt.includes('trade agreement')) tag = 'TREATY';
-        else if (txt.includes('pajak impor') || txt.includes('import tax')) tag = 'TAXED';
-        if (tag && state.gmOfferTaxTags[offerId] !== tag) {
-          state.gmOfferTaxTags[offerId] = tag;
-          changed = true;
-        }
-        const sid = stateByOfferId.get(offerId);
-        if (sid) {
-          if (tag === 'WTO') state.gmWtoStateIds.add(sid);
-          else if (tag === 'TREATY') state.gmTreatyStateIds.add(sid);
-        }
+      keep.add(node);
+      if (node.dataset.content !== html) {
+        node.innerHTML = html;
+        node.dataset.content = html;
       }
-      if (changed && state.open) scheduleRender();
-    } catch (_) {}
+    }
+    if (a) {
+      const byId = new Map(a.rows.map(r => [String(r.playerId), r]));
+      const byName = new Map(a.rows.map(r => [r.name, r]));
+      for (const list of document.querySelectorAll('ol')) {
+        const grid = list.parentElement;
+        const section = grid?.parentElement;
+        if (!section?.querySelector('input[type="search"]') || !/7/.test(section.firstElementChild?.textContent)) continue;
+        let matched = false;
+        for (const li of list.children) {
+          const link = li.querySelector('a[href*="/profile/"]');
+          if (!link) continue;
+          const key = link.pathname.split('/').filter(Boolean).pop();
+          const row = byId.get(key) || byName.get(li.firstElementChild?.querySelector('span a')?.textContent.trim());
+          if (!row) continue;
+          const { status, limit, tone } = workerLabels(row, a.currency);
+          put(li, 'ph-wf-badge', `<strong class="${tone}">${esc(status)}</strong><span>${esc(limit)}</span>`);
+          matched = true;
+        }
+        if (matched) put(section, 'ph-wf-summary',
+          `<strong>${esc(workerSummary(a))}</strong><span>${esc(workforceBasis(info))}</span>`, grid);
+      }
+    }
+    document.querySelectorAll('.ph-wf-summary,.ph-wf-badge').forEach(n => { if (!keep.has(n)) n.remove(); });
   }
+
+  function workforceBasis(info) {
+    const a = info.analysis;
+    const price = info.marketPrice ? fmtEmas(info.marketPrice) : 'harga belum tersedia';
+    const fx = a.localPerGold ? `${fmtDec(a.localPerGold)} ${a.currency} / emas (${info.fxSource})` : 'kurs belum tersedia';
+    return `${info.itemName} ${price} · ${fx} · Gaji maks. termasuk bonus (impas)`;
+  }
+
 
   function scanChatDomNow() {
     if (!document.body) return;
     injectChatPageStyles();
     applyTranslateUiVisibility();
-    cleanupCompanyWorkforceOverlay();
-    scrapeGlobalMarketTaxTagsFromDom();
+    if (lastSnapshot && location.pathname.startsWith('/company')) updateWorkforcePage(lastSnapshot);
     document.querySelectorAll('p[data-testid="chat-msg"], div[data-testid="pm-bubble"]').forEach((el) => {
       processSingleMessageEl(el, false);
     });
@@ -4507,13 +4038,13 @@
     const obs = new MutationObserver((mutations) => {
       for (const m of mutations) {
         if (isInsideOurUi(m.target)) continue;
-        if (m.type === 'characterData' || (m.addedNodes && m.addedNodes.length > 0)) {
+        if (m.type === 'attributes' || m.type === 'characterData' || m.addedNodes?.length || m.removedNodes?.length) {
           scanChatDomSoon();
           return;
         }
       }
     });
-    obs.observe(document.body, { childList: true, subtree: true, characterData: true });
+    obs.observe(document.body, { childList: true, subtree: true, characterData: true, attributeFilter: ['aria-selected'] });
 
     document.addEventListener(
       'click',
@@ -4655,11 +4186,14 @@
 
       if (me) {
         queueRegion(me.regionId, me.region);
-        if (me.citizenStateId) statesToFetch.add(me.citizenStateId);
+        const citizenId = me.citizenStateId || me.citizenState?.id;
+        if (citizenId) statesToFetch.add(citizenId);
       }
       const { rawCompany, mfgCompany } = resolveSelectedCompanies();
       if (rawCompany) queueRegion(rawCompany.regionId, rawCompany.region);
       if (mfgCompany) queueRegion(mfgCompany.regionId, mfgCompany.region);
+      const extraCompanies = state.companies.filter(c => c.id === pageCompanyId() || c.id === state.selectedWorkforceCompanyId);
+      for (const c of extraCompanies) queueRegion(c.regionId, c.region);
       if (state.combatRegionSlug) regionTargets.add(state.combatRegionSlug);
 
       // Fallback from top navbar region link (e.g. /map?region=id-maluku) in case /api/regions omits slug
@@ -4669,26 +4203,24 @@
       const regionRes = await Promise.allSettled(
         [...regionTargets].map((key) => apiGet(`/api/regions/${encodeURIComponent(key)}`))
       );
-      let currencyCode = '';
-      for (const r of regionRes) {
-        if (r.status === 'fulfilled' && r.value?.state?.id) {
-          statesToFetch.add(r.value.state.id);
-          if (!currencyCode && r.value.state.currencyCode) currencyCode = r.value.state.currencyCode;
-        }
+      for (const result of regionRes) {
+        const sid = result.value?.state?.id || result.value?.stateId;
+        if (sid) statesToFetch.add(sid);
       }
-
-      const stage3 = [...statesToFetch].map((sid) => apiGet(`/api/states/${encodeURIComponent(sid)}`));
-      if (currencyCode) stage3.push(apiGet(`/api/fx/${encodeURIComponent(currencyCode)}`));
-      // Also fetch 7-day workforce data for user's selected factories so employee profit analysis is always ready!
-      if (rawCompany?.id) stage3.push(apiGet(`/api/company/${encodeURIComponent(rawCompany.id)}/workforce`));
-      if (mfgCompany?.id && mfgCompany.id !== rawCompany?.id) {
-        stage3.push(apiGet(`/api/company/${encodeURIComponent(mfgCompany.id)}/workforce`));
-      }
-      await Promise.allSettled(stage3);
+      const currentRegion = getRegionDetailForId(me?.regionId) || me?.region;
+      const currentId = currentRegion?.state?.id || currentRegion?.stateId;
+      if (currentId) statesToFetch.add(currentId);
+      const factories = new Set([rawCompany, mfgCompany, ...extraCompanies].filter(Boolean));
+      await Promise.allSettled([
+        ...[...statesToFetch].map(sid => apiGet(`/api/states/${encodeURIComponent(sid)}`)),
+        ...[...factories].map(c => apiGet(`/api/company/${encodeURIComponent(c.id)}/workforce`))
+      ]);
+      const currencyCode = Core.playerCountry(me, currentRegion, state.stateDetails).currencyCode;
+      const currencies = new Set([currencyCode, ...[...factories].map(c => state.workforceByCompanyId[c.id]?.totals?.wageCurrency)]);
+      await Promise.allSettled([...currencies].filter(Boolean).map(code => apiGet(`/api/fx/${encodeURIComponent(code)}`)));
 
       scrapeEnergyDrinksFromDom();
       scrapeLocalCurrencyFromDom(currencyCode || 'EUC');
-      scrapeGlobalMarketTaxTagsFromDom();
       state.lastSyncAt = Date.now();
     } catch (err) {
       state.lastError = String(err && err.message ? err.message : err);
@@ -4706,6 +4238,7 @@
     const rawList = pool.filter((c) => Core.isCompanyRaw(c));
     const mfgList = pool.filter((c) => !Core.isCompanyRaw(c));
 
+
     rawList.sort((a, b) => {
       const aIron = String(a.produces || '').toUpperCase() === 'IRON_RAW' ? 1 : 0;
       const bIron = String(b.produces || '').toUpperCase() === 'IRON_RAW' ? 1 : 0;
@@ -4719,8 +4252,16 @@
       return Core.toNum(b.level, 0) - Core.toNum(a.level, 0);
     });
 
-    const rawCompany = rawList.find((c) => c.id === state.selectedRawCompanyId) || rawList[0] || null;
-    const mfgCompany = mfgList.find((c) => c.id === state.selectedMfgCompanyId) || mfgList[0] || null;
+    let rawCompany = rawList.find((c) => c.id === state.selectedRawCompanyId) || rawList[0] || null;
+    let mfgCompany = mfgList.find((c) => c.id === state.selectedMfgCompanyId) || mfgList[0] || null;
+    // If user hasn't manually picked MFG, prefer the highest-level MFG that uses rawCompany's resource
+    if (rawCompany && !state.selectedMfgCompanyId && mfgList.length > 1) {
+      const rawProd = String(rawCompany.produces || '').toUpperCase();
+      const matchedMfg = mfgList.find(
+        (m) => Core.getRawInputForProduct(String(m.produces || '').toUpperCase(), m.tier).rawItem === rawProd
+      );
+      if (matchedMfg) mfgCompany = matchedMfg;
+    }
     return { rawList, mfgList, rawCompany, mfgCompany };
   }
 
@@ -4787,44 +4328,31 @@
     const isPremium = ov.isPremium === 'yes' ? true : ov.isPremium === 'no' ? false : livePremium;
     const { threshold, scale } = Core.getFatigueParams(isPremium);
 
-    const userRegion = getRegionDetailForId(me.regionId);
+    const userRegion = getRegionDetailForId(me.regionId) || me.region;
+    const country = Core.playerCountry(me, userRegion, state.stateDetails);
     const rawRegion = getRegionDetailForId(rawCompany?.regionId || me.regionId) || userRegion;
     const mfgRegion = getRegionDetailForId(mfgCompany?.regionId || me.regionId) || userRegion;
 
     const rawStateId = rawRegion?.state?.id || me.citizenStateId || '';
     const mfgStateId = mfgRegion?.state?.id || me.citizenStateId || '';
-    const userStateId = userRegion?.state?.id || me.citizenStateId || '';
+    const userStateId = country.id;
 
     const rawStateDetail = state.stateDetails[rawStateId] || {};
     const mfgStateDetail = state.stateDetails[mfgStateId] || {};
     const userStateDetail = state.stateDetails[userStateId] || {};
 
     const liveProdTaxRate = Core.bpsToRate(
-      rawRegion?.state?.productionTaxBps ?? rawStateDetail.productionTaxBps,
+      rawRegion?.productionTaxBps ?? rawRegion?.state?.productionTaxBps ?? rawStateDetail.productionTaxBps,
       0
     );
-    const liveExportTaxRate = Core.bpsToRate(
-      userRegion?.state?.exportTaxBps ?? rawRegion?.state?.exportTaxBps ?? userStateDetail.exportTaxBps,
-      0
-    );
-    const liveImportTaxRate = Core.bpsToRate(
-      userRegion?.state?.importTaxBps ?? rawRegion?.state?.importTaxBps ?? userStateDetail.importTaxBps,
-      0
-    );
-    const liveIncomeTaxRate = Core.bpsToRate(
-      userRegion?.state?.incomeTaxBps ?? rawRegion?.state?.incomeTaxBps ?? userStateDetail.incomeTaxBps,
-      0
-    );
-
-    const sellerIsWto = Core.extractIsWto(userStateDetail) ?? Core.extractIsWto(rawStateDetail);
+    const liveExportTaxRate = Core.bpsToRate(country.exportTaxBps);
+    const liveIncomeTaxRate = Core.bpsToRate(country.incomeTaxBps);
     const prodTaxRate =
       ov.productionTaxPct !== '' ? Math.max(0, Core.toNum(ov.productionTaxPct, 0) / 100) : liveProdTaxRate;
     const rawExportTaxRate =
       ov.exportTaxPct !== '' ? Math.max(0, Core.toNum(ov.exportTaxPct, 0) / 100) : liveExportTaxRate;
-    const rawImportTaxRate =
-      ov.importTaxPct !== '' ? Math.max(0, Core.toNum(ov.importTaxPct, 0) / 100) : liveImportTaxRate;
-    const effectiveExportTaxRate = state.assumeWtoBuyer && ov.exportTaxPct === '' ? 0 : rawExportTaxRate;
-    const effectiveImportTaxRate = state.assumeWtoBuyer && ov.importTaxPct === '' ? 0 : rawImportTaxRate;
+    const effectiveExportTaxRate = rawExportTaxRate;
+    const effectiveImportTaxRate = country.importRate;
 
     function rateForCompany(company, regionObj, stateObj, levelOverride) {
       if (!company) return null;
@@ -4888,29 +4416,38 @@
     const rawRate = rateForCompany(rawCompany, rawRegion, rawStateDetail, ov.rawLevel);
     const mfgRate = rateForCompany(mfgCompany, mfgRegion, mfgStateDetail, ov.mfgLevel);
 
-    const rawItemType = String(rawCompany?.produces || 'IRON_RAW').toUpperCase();
+    const rawItemType = String(
+      rawCompany?.produces ||
+        (mfgCompany ? Core.getRawInputForProduct(String(mfgCompany.produces || '').toUpperCase(), mfgCompany.tier).rawItem : 'IRON_RAW')
+    ).toUpperCase();
     const rawSlotKey = `${rawItemType}:${String(rawCompany?.tier || 'T1').toUpperCase()}`;
     const mfgItemType = String(mfgCompany?.produces || 'WEAPON').toUpperCase();
     const mfgTier = String(mfgCompany?.tier || 'T1').toUpperCase();
     const mfgSlotKey = `${mfgItemType}:${mfgTier}`;
     const rawReq = Core.getRawInputForProduct(mfgItemType, mfgTier);
+    const chainCompatible = Boolean(rawRate && mfgRate && rawReq.standardRawChain && rawItemType === rawReq.rawItem);
+    const reqRawSlotKey = `${rawReq.rawItem}:T1`;
 
-    const rawBook = state.globalBook[rawSlotKey] || {
+    const rawBook = state.globalBook[rawSlotKey] || state.globalBook[rawItemType] || {
       bestAsk: 0, secondAsk: 0, depth: [], avg24h: 0, units24h: 0, totalVolume: 0
     };
     const mfgBook = state.globalBook[mfgSlotKey] || {
       bestAsk: 0, secondAsk: 0, depth: [], avg24h: 0, units24h: 0, totalVolume: 0
     };
+    const reqRawBook = state.globalBook[reqRawSlotKey] || state.globalBook[rawReq.rawItem] || {};
+    const rawBuyPrice = Core.calcMarketQueueStrategy(reqRawBook, country, [], me.id).buyPrice;
     const rawBuyback = state.bankBuyback.prices[rawItemType] || {
       pricePerUnitGold: 0, price100Gold: 0, avg100Gold: 0
     };
 
     const rawPriceGold = ov.rawPriceGold !== '' ? Math.max(0, Core.toNum(ov.rawPriceGold, 0)) : rawBook.bestAsk;
+    const reqRawPriceGold = rawBuyPrice;
     const mfgPriceGold = ov.mfgPriceGold !== '' ? Math.max(0, Core.toNum(ov.mfgPriceGold, 0)) : mfgBook.bestAsk;
 
     const remainToThreshold = Math.max(0, threshold - workEnergyToday);
     const totalAvailableEnergy = energyDrinks + liveEnergy;
-    const customAddEnergy = Math.max(0, state.customEnergyValue - workEnergyToday);
+    const effectiveCustomEnergy = state.customEnergyValue !== null ? state.customEnergyValue : threshold;
+    const customAddEnergy = Math.max(0, effectiveCustomEnergy - workEnergyToday);
 
     function runSim(rateObj, startE, addE) {
       if (!rateObj || addE <= 0) {
@@ -4961,9 +4498,13 @@
       rawPerMfg: rawReq.unitsPerOutput,
       efficiencyFactor: 1.0,
       exportTaxRate: effectiveExportTaxRate,
+      taxesKnown: (country.exportTaxBps != null || ov.exportTaxPct !== '') &&
+        (rawRegion?.productionTaxBps != null || rawRegion?.state?.productionTaxBps != null ||
+         rawStateDetail.productionTaxBps != null || ov.productionTaxPct !== ''),
       importTaxRate: effectiveImportTaxRate,
       incomeTaxRate: liveIncomeTaxRate,
       rawMarketPrice: rawPriceGold,
+      landedRawPrice: reqRawPriceGold,
       mfgMarketPrice: mfgPriceGold,
       rawBuybackPrice: rawBuyback.pricePerUnitGold,
       rawLocalPrice: localRawBest,
@@ -4973,6 +4514,7 @@
       targetPct: state.targetPct,
       minOvertimeMarginPct: state.minOvertimeMarginPct,
       curMarginalEff,
+      chainCompatible,
       threshold,
       scale
     });
@@ -4991,34 +4533,38 @@
     const mfgCraftableNow = Math.floor(mfgRawStock / rawReq.unitsPerOutput);
     const mfgRawNeededPerShift = simMfgOneShift.netUnits * rawReq.unitsPerOutput;
 
-    // Live Iron Factory EXP, exact official upgrade cost & burn, and ETA to 100% EXP
-    const rawWorkforce = rawCompany?.id ? state.workforceByCompanyId[rawCompany.id] : null;
+    // Live Primary Owned Factory EXP, exact official upgrade cost & burn, and ETA to 100% EXP
+    // Tracks highest-priority owned RAW factory, or MFG factory if player only owns MFG
+    const upgradeTargetCompany = rawCompany || mfgCompany || null;
+    const upgradeTargetWf = upgradeTargetCompany?.id ? state.workforceByCompanyId[upgradeTargetCompany.id] : null;
     const rawUpgradeStatus = Core.calcCompanyUpgradeStatus({
-      company: rawCompany,
-      workforce: rawWorkforce,
-      fallbackExpPerDay: simFullFreshCap.grossUnits || 0,
+      company: upgradeTargetCompany,
+      workforce: upgradeTargetWf,
+      fallbackExpPerDay: rawRate ? simFullFreshCap.grossUnits || 0 : mfgRate ? runSim(mfgRate, 0, threshold).grossUnits || 0 : 0,
       nowMs: Date.now()
     });
     const effUpgradeRawGold =
       state.upgradeRawGold !== null && state.upgradeRawGold > 0
         ? state.upgradeRawGold
-        : rawUpgradeStatus?.goldCost || 1155;
+        : rawUpgradeStatus?.goldCost || 0;
     const effUpgradeRawBurn =
       state.upgradeRawBurn !== null && state.upgradeRawBurn > 0
         ? state.upgradeRawBurn
-        : rawUpgradeStatus?.burnRawUnits || 11926;
+        : rawUpgradeStatus?.burnRawUnits || 0;
 
-    const rawUpgrade = Core.calcUpgradeImpact({
-      rateObj: rawRate,
-      dailyEnergy: threshold,
-      unitNetSellGold: econ.raw.netSellPrice,
-      upgradeCostGold: effUpgradeRawGold,
-      upgradeBurnRaw: effUpgradeRawBurn,
-      rawOpportunityPrice: rawPriceGold,
-      economySkill,
-      education,
-      level
-    });
+    const rawUpgrade = rawRate
+      ? Core.calcUpgradeImpact({
+          rateObj: rawRate,
+          dailyEnergy: threshold,
+          unitNetSellGold: econ.raw.netSellPrice,
+          upgradeCostGold: effUpgradeRawGold,
+          upgradeBurnRaw: effUpgradeRawBurn,
+          rawOpportunityPrice: rawPriceGold,
+          economySkill,
+          education,
+          level
+        })
+      : null;
 
     const combatRegion =
       (state.combatRegionSlug && (state.regionDetails[state.combatRegionSlug] || state.regionsBySlug[state.combatRegionSlug])) ||
@@ -5062,8 +4608,10 @@
 
     // Smart sleep-aware training schedule planner (exact official duration formula)
     const userIdeology = Core.extractIdeology(userStateDetail);
+    const localTz = getLocalTzInfo();
     const trainingPlan = Core.calcTrainingSleepPlan({
       nowMs: Date.now(),
+      tzOffsetMinutes: localTz.offsetMin,
       activeTraining,
       strength,
       economy: economySkill,
@@ -5080,7 +4628,7 @@
       wakeTime: state.wakeTime,
       targetEco: state.targetEco,
       targetEdu: state.targetEdu,
-      targetStr: 300,
+      targetStr: Math.max(strength + 50, 300),
       allowNightEdu: state.allowNightEdu,
       dayFocus: state.trainDayFocus
     });
@@ -5117,7 +4665,7 @@
     const nextTrainChoice = trainOptions[chosenTrainKey] || trainOptions.economy;
 
     // Local currency balance (e.g. EUC)
-    const curCode = userRegion?.state?.currencyCode || rawRegion?.state?.currencyCode || 'EUC';
+    const curCode = country.currencyCode || '';
     const apiLocalBal = Core.extractLocalCurrencyFromMe(me, curCode);
     const localBalance = apiLocalBal !== null ? apiLocalBal : Core.toNum(state.domScrapedLocalBalance, 0);
 
@@ -5126,9 +4674,7 @@
       (o) => !o.cancelledAt && !o.expiredAt && !o.expired && Core.toNum(o.remaining ?? o.quantity, 0) > 0
     );
     let activeListingsGoldAtBest = 0;
-    let activeListingsUndercutGold = 0;
     let activeListingsTotalGold = 0;
-    let hasUndercutListing = false;
     for (const o of myActiveListings) {
       const qty = Core.toNum(o.remaining ?? o.quantity, 0);
       const price = Core.centiToGold(o.pricePerUnit, 0);
@@ -5138,69 +4684,19 @@
       activeListingsTotalGold += netVal;
       if (best <= 0 || price <= best + 0.0001) {
         activeListingsGoldAtBest += netVal;
-      } else {
-        activeListingsUndercutGold += netVal;
-        hasUndercutListing = true;
       }
     }
 
-    const secToTrainingEnd = activeTraining ? Math.max(0, Math.floor((activeTraining.endsAtMs - Date.now()) / 1000)) : 0;
     const advisor = Core.calcCashflowPricingAdvisor({
-      goldNow: liveGold,
-      localBalance,
-      fxBuyGoldRate: state.localAndFx.bestLocalPerGold || state.localAndFx.bestSellGoldToLocal || 10,
-      energyDrinks,
-      threshold,
-      remainToThreshold,
-      edCostGold: state.edCostGold,
-      secToTrainingEnd,
-      isTrainingActive: Boolean(activeTraining),
-      nextTrainCostGold: nextTrainChoice.costGold,
-      secondTrainCostGold: nextTrainChoice.costGold + 1,
-      rawRec: econ.raw.rec,
-      mfgRec: econ.integrated.rec,
-      rawBestAsk: rawPriceGold,
-      mfgBestAsk: mfgPriceGold,
-      rawHppPerUnit: econ.raw.hppPerUnit,
-      mfgHppPerUnit: econ.integrated.hppPerUnit,
-      rawBuyback: rawBuyback.pricePerUnitGold,
-      exportTaxRate: effectiveExportTaxRate,
-      activeListingsGoldAtBest,
-      activeListingsUndercutGold,
-      activeListingsTotalGold,
-      activeListingsCount: myActiveListings.length,
-      hasUndercutListing,
-      includeFactoryUpgrade: state.includeFactoryUpgrade,
-      rawUpgradeStatus,
-      mfgUnits24h: mfgBook.units24h,
-      rawUnits24h: rawBook.units24h
+      goldNow: liveGold, nextTrainCostGold: nextTrainChoice.costGold, edCostGold: state.edCostGold,
+      activeListingsGoldAtBest, activeListingsTotalGold, activeListingsCount: myActiveListings.length,
+      includeFactoryUpgrade: state.includeFactoryUpgrade, rawUpgradeStatus
     });
 
-    const simBuyerImportTaxRate =
-      state.queueSimImportTax === 'auto'
-        ? rawImportTaxRate
-        : Math.max(0, Math.min(0.8, Core.toNum(state.queueSimImportTax, 0) / 100));
-    const qSlotKey = state.queueItemMode === 'raw' ? rawSlotKey : mfgSlotKey;
-    const qBook = state.queueItemMode === 'raw' ? rawBook : mfgBook;
-    const qHpp = state.queueItemMode === 'raw' ? econ.raw.hppPerUnit : econ.integrated.hppPerUnit;
-    const qMyListings = myActiveListings.filter((o) => {
-      const k = o.slotKey || `${String(o.itemType || '').toUpperCase()}:${String(o.tier || 'T1').toUpperCase()}`;
-      return k === qSlotKey;
-    });
-    const queueStrategy = Core.calcMarketQueueStrategy({
-      book: qBook,
-      myListings: qMyListings,
-      mySellerId: me.id,
-      mySellerStateId: userStateId,
-      sellerIsWto: Boolean(sellerIsWto),
-      buyerImportTaxRate: simBuyerImportTaxRate,
-      myExemptForBuyer: state.queueMyExempt,
-      hppPerUnit: qHpp,
-      exportTaxRate: effectiveExportTaxRate,
-      offerTaxTags: state.gmOfferTaxTags,
-      wtoStateIds: state.gmWtoStateIds,
-      treatyStateIds: state.gmTreatyStateIds
-    });
+    function queueFor(key, book) {
+      const mine = myActiveListings.filter(o => (o.slotKey || `${o.itemType}:${o.tier || 'T1'}`) === key);
+      return Core.calcMarketQueueStrategy(book, country, mine, me.id);
+    }
 
     const hasOverride = Object.entries(ov).some(([k, v]) =>
       k === 'isPremium' || k === 'combatNationalism' ? v !== 'auto' : v !== ''
@@ -5232,7 +4728,8 @@
       trainOptions,
       nextTrainChoice,
       advisor,
-      queueStrategy,
+      rawQueue: queueFor(rawSlotKey, rawBook),
+      mfgQueue: queueFor(mfgSlotKey, mfgBook),
       rawList,
       mfgList,
       rawCompany,
@@ -5245,6 +4742,10 @@
       mfgTier,
       mfgSlotKey,
       rawReq,
+      chainCompatible,
+      reqRawPriceGold,
+      effectiveCustomEnergy,
+      localTz,
       rawBook,
       mfgBook,
       rawBuyback,
@@ -5265,15 +4766,14 @@
       effUpgradeRawGold,
       effUpgradeRawBurn,
       taxes: {
-        stateName: userRegion?.state?.name || rawRegion?.state?.name || 'Negara',
-        currencyCode: userRegion?.state?.currencyCode || 'EUC',
-        prodTaxRate,
-        rawExportTaxRate,
-        rawImportTaxRate,
-        effectiveExportTaxRate,
-        effectiveImportTaxRate,
-        incomeTaxRate: liveIncomeTaxRate,
-        sellerIsWto
+        country,
+        stateName: country.name || 'Negara pemain',
+        currencyCode: country.currencyCode,
+        prodTaxRate, rawExportTaxRate, effectiveExportTaxRate, effectiveImportTaxRate,
+        displayExport: ov.exportTaxPct === '' && country.exportTaxBps == null ? null : effectiveExportTaxRate,
+        displayProduction: ov.productionTaxPct === '' && rawRegion?.productionTaxBps == null &&
+          rawRegion?.state?.productionTaxBps == null && rawStateDetail.productionTaxBps == null ? null : prodTaxRate,
+        incomeTaxRate: liveIncomeTaxRate
       },
       sims: {
         oneShift: simOneShift,
@@ -5293,618 +4793,190 @@
     };
   }
 
-  // ---- Clean, Friendly Shadow DOM CSS ----
   const STYLES = `
     :host {
-      all: initial;
-      position: fixed;
-      inset: 0;
-      pointer-events: none;
-      z-index: 2147483645;
-      font-family: Inter, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-      color: #e5edf7;
-      font-size: 13px;
-      line-height: 1.48;
+      all: initial; color-scheme: dark; --base:#0b121e; --line:#263345; --sub:#a0b0c5;
+      --ink:#edf2fa; --accent:#edbd64; --green:#69d8b1; --red:#ff9299;
+      font: 13px/1.45 "Segoe UI",system-ui,sans-serif; color:var(--ink);
+      font-variant-numeric:tabular-nums;
     }
-    *, *::before, *::after { box-sizing: border-box; }
-    .visually-hidden {
-      position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
-      overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
-    }
-    .num { font-variant-numeric: tabular-nums; }
-
-    #launcher-wrap {
-      pointer-events: none;
-      position: fixed;
-      right: 164px;
-      bottom: 14px;
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-    }
-    #launcher, #btn-recall-tr {
-      pointer-events: auto;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 5px;
-      height: 28px;
-      padding: 0 9px;
-      border-radius: 999px;
-      border: 1px solid rgba(245, 158, 11, 0.42);
-      background: rgba(11, 18, 32, 0.9);
-      backdrop-filter: blur(6px);
-      color: #e2e8f0;
-      font: 700 11px/1 Inter, system-ui, sans-serif;
-      cursor: pointer;
-      touch-action: none;
-      -webkit-user-select: none;
-      user-select: none;
-      opacity: 0.82;
-      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.42);
-      transition: opacity .15s ease, transform .15s ease, border-color .15s ease;
-    }
-    #btn-recall-tr {
-      width: 28px;
-      padding: 0;
-      border-color: rgba(56, 189, 248, 0.48);
-      color: #7dd3fc;
-      font-size: 12.5px;
-    }
-    #launcher:hover, #btn-recall-tr:hover {
-      opacity: 1;
-      transform: translateY(-1px);
-      border-color: rgba(245, 158, 11, 0.9);
-      color: #ffffff;
-    }
-    #btn-recall-tr:hover { border-color: rgba(56, 189, 248, 0.95); color: #e0f2fe; }
-    #launcher .dot {
-      width: 6px; height: 6px; border-radius: 50%;
-      background: #10b981; box-shadow: 0 0 6px rgba(16, 185, 129, 0.8); flex: 0 0 auto;
-    }
-    #launcher .dot.warn { background: #f59e0b; box-shadow: 0 0 6px rgba(245, 158, 11, 0.8); }
-    #launcher[hidden], #btn-recall-tr[hidden], #panel[hidden] { display: none !important; }
-
+    * { box-sizing:border-box }
+    [hidden] { display:none !important }
+    .visually-hidden { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
+    button,input,textarea,select { font:inherit; color:inherit; background:#111d2e; border:1px solid #314156; border-radius:5px; padding:6px 10px; min-width:0 }
+    button,select,summary,input[type=checkbox] { cursor:pointer }
+    button { font-weight:600; white-space:normal }
+    button:hover,summary:hover { background:#1a293c; color:white }
+    button:disabled { opacity:.6; cursor:wait }
+    :focus-visible { outline:2px solid var(--accent); outline-offset:1px }
+    input:not([type=checkbox]),textarea,select { width:100%; background:#080e17; min-height:34px }
+    textarea { resize:vertical; min-height:90px }
+    input[type=checkbox] { accent-color:var(--accent); width:17px; height:17px; flex:none }
+    #launcher-wrap,#panel { position:fixed; z-index:2147483600; right:16px; bottom:88px }
+    #launcher-wrap { display:flex; gap:6px; touch-action:none }
+    #launcher { display:flex; align-items:center; gap:8px; padding:9px 14px; background:var(--base); box-shadow:0 3px 16px #0005; touch-action:none }
+    .dot { background:var(--green); width:7px; height:7px; border-radius:50% }
+    .dot.warn { background:var(--accent) }
     #panel {
-      pointer-events: auto;
-      position: fixed;
-      right: 16px;
-      bottom: 76px;
-      width: min(480px, calc(100vw - 20px));
-      max-height: min(84vh, 780px);
-      display: flex;
-      flex-direction: column;
-      border-radius: 16px;
-      border: 1px solid rgba(148, 163, 184, 0.24);
-      background: rgba(10, 15, 26, 0.97);
-      backdrop-filter: blur(12px);
-      box-shadow: 0 22px 58px rgba(0, 0, 0, 0.68);
-      overflow: hidden;
+      display:flex; flex-direction:column; width:min(508px,100% - 24px); height:min(748px,100dvh - 24px);
+      right:12px; bottom:12px; border:1px solid #354254; background:var(--base); border-radius:10px;
+      overflow:hidden; box-shadow:0 12px 42px #0006;
     }
-
-    .hdr {
-      display: flex; align-items: center; justify-content: space-between; gap: 8px;
-      padding: 11px 13px;
-      background: linear-gradient(180deg, rgba(245, 158, 11, 0.14), rgba(15, 23, 42, 0.55));
-      border-bottom: 1px solid rgba(148, 163, 184, 0.16);
-      flex: 0 0 auto;
+    .hdr,.hdr-left,.hdr-actions,.foot,.card-hd,.toggle-line,.pair,.worker-line {
+      display:flex; align-items:center; justify-content:space-between; gap:9px;
     }
-    .hdr-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
-    .drag-handle {
-      display: inline-flex; align-items: center; justify-content: center;
-      width: 26px; height: 26px; border-radius: 7px;
-      border: 1px solid rgba(148, 163, 184, 0.24);
-      background: rgba(30, 41, 59, 0.72); color: #94a3b8;
-      cursor: grab; touch-action: none; -webkit-user-select: none; user-select: none;
-      font-size: 13px; padding: 0; flex: 0 0 auto;
+    .hdr { padding:12px 14px 10px 9px; background:#101a29 }
+    .hdr-left { min-width:0; gap:5px }
+    .brand-title { font-weight:650; font-size:15px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+    .brand-sub { font-size:12px; color:var(--sub) }
+    .hdr-actions { flex:none; gap:5px }
+    .drag-handle,#btn-close,.foot button { background:none; border:0; color:var(--sub); padding:4px }
+    .drag-handle { touch-action:none; cursor:grab; font-size:19px }
+    .dragging { cursor:grabbing }
+    #btn-close { font-size:16px }
+    .timer-strip { padding:0 15px 10px; display:flex; gap:5px 16px; flex-wrap:wrap; color:var(--sub); font-size:11.5px; background:#101a29 }
+    .timer-strip strong { color:var(--ink); font-weight:550 }
+    .tabs { display:flex; padding:0 10px; border-block:1px solid var(--line); flex:none }
+    .tab-btn { flex:1; padding:11px 3px; color:var(--sub); background:none; border:0; border-bottom:2px solid transparent; border-radius:0 }
+    .tab-btn[aria-pressed=true] { color:var(--accent); border-color:currentColor }
+    .body { min-height:0; flex:1; overflow:auto; overscroll-behavior:contain; padding:0 17px 12px; scrollbar-width:thin; scrollbar-color:#394962 transparent; overflow-wrap:anywhere }
+    .foot { border-top:1px solid var(--line); padding:5px 14px; color:var(--sub); font-size:11.5px }
+    .foot button { color:var(--ink); font-size:12px }
+    .foot button:hover { color:var(--accent) }
+    .card,.fold,.worker-line { padding:14px 0; border-bottom:1px solid var(--line) }
+    .card:last-child,.fold:last-child { border:0 }
+    .card-hd { margin-bottom:10px; flex-wrap:wrap }
+    .card-title,summary { font-size:14px; font-weight:620 }
+    .fold { padding:0 }
+    summary { padding:12px 0; font-size:13px; list-style:none }
+    summary::-webkit-details-marker { display:none }
+    summary::after { content:'+'; float:right; color:var(--sub) }
+    [open]>summary::after { content:'−' }
+    .fold[open] { padding-bottom:12px }
+    .kpi-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px }
+    .kpi-label,.kpi-sub,.tiny,.field label,.muted,.badge { color:var(--sub); font-size:12px }
+    .kpi-val { font-size:17px; font-weight:600; margin:1px 0 }
+    .pos,.ok,.active { color:var(--green) }
+    .neg,.bad { color:var(--red) }
+    .gold,.hot,.warn-txt,.warn { color:var(--accent) }
+    .sky { color:#a4ceff }
+    .row,.chip-row { display:flex; flex-wrap:wrap; gap:8px }
+    .field { flex:1 1 125px; min-width:0; display:flex; flex-direction:column; gap:4px }
+    .chip,.icon-btn { font-size:12px; padding:6px 9px }
+    .chip.active,.primary { background:#253448; border-color:#445570; color:var(--ink) }
+    .pair,.toggle-line { padding:5px 0 }
+    .pair>span { color:var(--sub) }
+    .pair strong,.worker-line>div:last-child { text-align:right }
+    .worker-line { padding:10px 0; align-items:baseline }
+    .worker-line>div { min-width:0; flex:1 }
+    .worker-line>div:last-child { flex:1.4 }
+    .callout,.strat-box { padding:9px 11px; background:#152031; margin:10px 0 }
+    .lead { font-size:21px; font-weight:620; letter-spacing:-.4px; line-height:1.24; margin:4px 0 6px }
+    .eyebrow { color:var(--accent); font-size:11px; text-transform:uppercase; font-weight:650; letter-spacing:.09em }
+    .meter { display:block; width:100%; height:4px; margin:10px 0; background:var(--line); overflow:hidden }
+    .meter i { display:block; height:100%; background:var(--accent) }
+    table { border-collapse:collapse; width:100%; text-align:left; font-size:12.5px }
+    td,th { padding:8px 4px; border-bottom:1px solid #1e2b3c }
+    td:first-child,th:first-child { padding-left:0 }
+    tr:last-child td { border:0 }
+    th { font-size:11.5px; color:var(--sub); font-weight:500 }
+    .r { text-align:right }
+    .selected { color:var(--accent); font-weight:650 }
+    .sep { height:1px; background:var(--line); margin:12px 0 }
+    @media(max-width:530px) {
+      #panel { right:8px; width:calc(100% - 16px); bottom:8px; height:calc(100dvh - 16px) }
+      .body { padding:0 12px 12px }
+      .tabs { padding:0 6px; display:grid; grid-template-columns:repeat(3,1fr) }
+      .tab-btn { padding:7px 2px; font-size:12px }
+      .hdr { padding:9px 8px 7px 4px }
+      .timer-strip { padding:0 10px 7px; gap:3px 10px }
+      .kpi-val { font-size:15px }
+      .foot { padding:5px 10px }
+      .brand-sub,.tiny,.kpi-sub,.kpi-label { font-size:11.5px }
+      td,th { font-size:11.5px; padding:7px 2px }
     }
-    .drag-handle:hover { color: #f8fafc; border-color: rgba(245, 158, 11, 0.55); }
-    .drag-handle.dragging { cursor: grabbing; background: rgba(245, 158, 11, 0.2); color: #fbbf24; }
-    .brand-title { font-weight: 800; font-size: 13.5px; color: #f8fafc; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .brand-sub { font-size: 11px; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .hdr-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
-
-    .icon-btn {
-      display: inline-flex; align-items: center; justify-content: center; gap: 4px;
-      height: 28px; padding: 0 9px; border-radius: 8px;
-      border: 1px solid rgba(148, 163, 184, 0.24);
-      background: rgba(30, 41, 59, 0.78); color: #cbd5e1;
-      font: 700 11.5px/1 Inter, system-ui, sans-serif; cursor: pointer;
-    }
-    .icon-btn:hover { background: rgba(51, 65, 85, 0.9); color: #ffffff; border-color: rgba(245, 158, 11, 0.55); }
-    .icon-btn.primary { background: rgba(245, 158, 11, 0.18); border-color: rgba(245, 158, 11, 0.52); color: #fcd34d; }
-    .icon-btn:disabled { opacity: 0.55; cursor: wait; }
-
-    .timer-strip {
-      display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
-      padding: 6px 12px;
-      background: rgba(8, 13, 23, 0.85);
-      border-bottom: 1px solid rgba(148, 163, 184, 0.12);
-      font-size: 11px; color: #94a3b8; flex: 0 0 auto;
-    }
-    .timer-pill {
-      display: inline-flex; align-items: center; gap: 4px;
-      padding: 2px 7px; border-radius: 6px;
-      background: rgba(30, 41, 59, 0.62); border: 1px solid rgba(148, 163, 184, 0.15);
-      color: #cbd5e1; white-space: nowrap;
-    }
-    .timer-pill.hot { background: rgba(245, 158, 11, 0.18); border-color: rgba(245, 158, 11, 0.45); color: #fde68a; }
-    .timer-pill.ok { background: rgba(16, 185, 129, 0.15); border-color: rgba(16, 185, 129, 0.4); color: #6ee7b7; }
-
-    .tabs {
-      display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px;
-      padding: 7px 10px; background: rgba(15, 23, 42, 0.88);
-      border-bottom: 1px solid rgba(148, 163, 184, 0.15); flex: 0 0 auto;
-    }
-    .tab-btn {
-      border: 1px solid transparent; background: transparent; color: #94a3b8;
-      font: 700 12px/1.2 Inter, system-ui, sans-serif;
-      padding: 8px 4px; border-radius: 9px; cursor: pointer;
-      transition: background .15s, color .15s, border-color .15s;
-    }
-    .tab-btn:hover { color: #e2e8f0; background: rgba(30, 41, 59, 0.65); }
-    .tab-btn[aria-selected="true"] {
-      background: rgba(245, 158, 11, 0.18); border-color: rgba(245, 158, 11, 0.55); color: #fde68a;
-    }
-
-    .body {
-      overflow-y: auto; padding: 12px 13px 15px;
-      display: flex; flex-direction: column; gap: 11px; flex: 1 1 auto;
-    }
-    .body::-webkit-scrollbar { width: 6px; }
-    .body::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.28); border-radius: 99px; }
-
-    .card {
-      background: rgba(18, 27, 45, 0.82);
-      border: 1px solid rgba(148, 163, 184, 0.16);
-      border-radius: 12px; padding: 11px 12px;
-    }
-    .card-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 9px; }
-    .card-title { font-size: 12px; font-weight: 800; color: #f1f5f9; }
-    .badge {
-      display: inline-flex; align-items: center; gap: 4px;
-      padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 700;
-      border: 1px solid rgba(148, 163, 184, 0.25); background: rgba(30, 41, 59, 0.82); color: #cbd5e1;
-      white-space: nowrap;
-    }
-    .badge.ok { background: rgba(16, 185, 129, 0.16); border-color: rgba(16, 185, 129, 0.45); color: #6ee7b7; }
-    .badge.warn { background: rgba(245, 158, 11, 0.16); border-color: rgba(245, 158, 11, 0.45); color: #fcd34d; }
-    .badge.bad { background: rgba(239, 68, 68, 0.16); border-color: rgba(239, 68, 68, 0.45); color: #fca5a5; }
-    .badge.info { background: rgba(56, 189, 248, 0.16); border-color: rgba(56, 189, 248, 0.45); color: #7dd3fc; }
-
-    .kpi-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-    .kpi-grid.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .kpi {
-      background: rgba(10, 16, 28, 0.76);
-      border: 1px solid rgba(148, 163, 184, 0.14);
-      border-radius: 10px; padding: 8px 9px; min-width: 0;
-    }
-    .kpi-label { font-size: 10.5px; color: #94a3b8; font-weight: 600; }
-    .kpi-val { font-size: 15px; font-weight: 800; color: #f8fafc; margin-top: 2px; }
-    .kpi-sub { font-size: 10.5px; color: #94a3b8; margin-top: 2px; }
-
-    .pos { color: #34d399 !important; }
-    .neg { color: #f87171 !important; }
-    .gold { color: #fbbf24 !important; }
-    .sky { color: #38bdf8 !important; }
-    .warn-txt { color: #fcd34d !important; }
-
-    .bar-wrap { margin-top: 8px; }
-    .bar-track {
-      height: 8px; border-radius: 99px; background: rgba(30, 41, 59, 0.9);
-      overflow: hidden; border: 1px solid rgba(148, 163, 184, 0.15);
-    }
-    .bar-fill { height: 100%; background: linear-gradient(90deg, #10b981, #f59e0b); border-radius: 99px; transition: width .2s ease; }
-    .bar-fill.over { background: linear-gradient(90deg, #f59e0b, #ef4444); }
-    .bar-meta { display: flex; justify-content: space-between; font-size: 11px; color: #94a3b8; margin-top: 4px; }
-
-    .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    .field { display: flex; flex-direction: column; gap: 4px; flex: 1 1 110px; min-width: 0; }
-    .field label { font-size: 11px; font-weight: 700; color: #cbd5e1; }
-    input[type="number"], input[type="text"], input[type="time"], select, textarea {
-      width: 100%; padding: 6px 9px; border-radius: 8px;
-      border: 1px solid rgba(148, 163, 184, 0.26);
-      background: rgba(9, 14, 24, 0.92); color: #f8fafc;
-      color-scheme: dark;
-      font: 600 12.5px/1.3 Inter, system-ui, sans-serif; outline: none;
-    }
-    input[type="number"], input[type="text"], input[type="time"], select { height: 32px; }
-    textarea { min-height: 68px; resize: vertical; font-weight: 500; }
-    input:focus, select:focus, textarea:focus { border-color: #f59e0b; box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.2); }
-
-    .chip-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
-    .chip {
-      border: 1px solid rgba(148, 163, 184, 0.26); background: rgba(30, 41, 59, 0.68); color: #cbd5e1;
-      border-radius: 8px; padding: 5px 9px; font: 700 11.5px/1.2 Inter, system-ui, sans-serif; cursor: pointer;
-    }
-    .chip:hover { border-color: rgba(245, 158, 11, 0.6); color: #fde68a; }
-    .chip.active { background: rgba(245, 158, 11, 0.22); border-color: rgba(245, 158, 11, 0.75); color: #fde68a; }
-
-    table { width: 100%; border-collapse: collapse; font-size: 12px; }
-    th {
-      text-align: left; font-size: 10.5px; font-weight: 700; color: #94a3b8;
-      padding: 6px 5px; border-bottom: 1px solid rgba(148, 163, 184, 0.2);
-    }
-    td { padding: 8px 5px; border-bottom: 1px solid rgba(148, 163, 184, 0.1); vertical-align: middle; }
-    tr:last-child td { border-bottom: 0; }
-    th.r, td.r { text-align: right; }
-
-    .callout {
-      padding: 9px 11px; border-radius: 10px;
-      border: 1px solid rgba(245, 158, 11, 0.38); background: rgba(245, 158, 11, 0.11);
-      color: #fde68a; font-size: 12px; line-height: 1.5;
-    }
-    .callout.ok { border-color: rgba(16, 185, 129, 0.4); background: rgba(16, 185, 129, 0.11); color: #a7f3d0; }
-    .callout.bad { border-color: rgba(239, 68, 68, 0.45); background: rgba(239, 68, 68, 0.13); color: #fecaca; }
-    .callout.info { border-color: rgba(56, 189, 248, 0.38); background: rgba(56, 189, 248, 0.11); color: #bae6fd; }
-
-    .toggle-line {
-      display: flex; align-items: center; justify-content: space-between; gap: 8px;
-      padding: 7px 9px; border-radius: 9px;
-      background: rgba(10, 16, 28, 0.68); border: 1px solid rgba(148, 163, 184, 0.14);
-      font-size: 12px;
-    }
-    .toggle-line input[type="checkbox"] { width: 16px; height: 16px; accent-color: #f59e0b; cursor: pointer; }
-
-    .strat-box {
-      padding: 10px 11px; border-radius: 10px;
-      border: 1px solid rgba(148, 163, 184, 0.18); background: rgba(10, 16, 28, 0.72);
-    }
-    .strat-box.best { border-color: rgba(16, 185, 129, 0.55); background: rgba(16, 185, 129, 0.08); }
-
-    details.fold {
-      background: rgba(15, 23, 42, 0.72);
-      border: 1px solid rgba(148, 163, 184, 0.16);
-      border-radius: 10px;
-      padding: 8px 11px;
-    }
-    details.fold > summary {
-      cursor: pointer;
-      font-weight: 700;
-      font-size: 12px;
-      color: #cbd5e1;
-      list-style: none;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-    }
-    details.fold > summary::after { content: '▾'; color: #f59e0b; font-size: 13px; }
-    details.fold[open] > summary::after { content: '▴'; }
-    details.fold[open] > summary { margin-bottom: 9px; color: #fde68a; }
-
-    .foot {
-      display: flex; align-items: center; justify-content: space-between; gap: 8px;
-      padding: 8px 13px; border-top: 1px solid rgba(148, 163, 184, 0.14);
-      background: rgba(11, 18, 31, 0.92); font-size: 11px; color: #94a3b8; flex: 0 0 auto;
-    }
-    .foot a { color: #fbbf24; text-decoration: none; font-weight: 700; }
-    .foot a:hover { text-decoration: underline; }
-    .tiny { font-size: 11px; color: #94a3b8; line-height: 1.45; }
-    .sep { height: 1px; background: rgba(148, 163, 184, 0.14); margin: 8px 0; }
   `;
 
-  // ---- TAB 1: PRODUKSI (Hitung Hasil Besi & Senjata T1) ----
+  function pair(label, value, tone = '') {
+    return `<div class="pair"><span>${esc(label)}</span><strong class="${tone}">${esc(value)}</strong></div>`;
+  }
+
+  function meter(percent) {
+    return `<div class="meter"><i style="width:${Math.max(0, Math.min(percent, 100))}%"></i></div>`;
+  }
+
+  function numberField(id, label, value, step = 1) {
+    return `<div class="field"><label for="${id}">${esc(label)}</label>
+      <input id="${id}" type="number" min="0" step="${step}" value="${esc(value)}"></div>`;
+  }
+
+  function selectField(id, label, items, value) {
+    return `<div class="field"><label for="${id}">${esc(label)}</label><select id="${id}">
+      ${items.map(([k, v]) => `<option value="${esc(k)}" ${k === value ? 'selected' : ''}>${esc(v)}</option>`).join('')}
+    </select></div>`;
+  }
+
+  function factoryPicker(s) {
+    const choices = list => list.map(c => [c.id, `${Core.itemDisplayName(c.produces, c.tier)} · ${c.name}`]);
+    return `<div class="row">
+      ${s.rawCompany ? selectField('sel-raw', 'Bahan baku', choices(s.rawList), s.rawCompany.id) : ''}
+      ${s.mfgCompany ? selectField('sel-mfg', 'Barang jadi', choices(s.mfgList), s.mfgCompany.id) : ''}
+    </div>`;
+  }
+
   function renderProdTab(s) {
-    const rawComp = s.rawCompany;
-    const mfgComp = s.mfgCompany;
-    const rawRate = s.rawRate;
-    const mfgRate = s.mfgRate;
-    const pctCap = Math.min(100, (s.workEnergyToday / s.threshold) * 100);
-    const overCap = s.workEnergyToday > s.threshold;
-
-    const rawItemName = Core.itemDisplayName(s.rawItemType, 'T1');
-    const mfgItemName = Core.itemDisplayName(s.mfgItemType, s.mfgTier);
-    const shiftsNeededToCap = Math.ceil(s.remainToThreshold / Math.max(1, s.energyMax));
-
-    const rawOptions = s.rawList.length
-      ? s.rawList
-          .map(
-            (c) =>
-              `<option value="${esc(c.id)}" ${rawComp && c.id === rawComp.id ? 'selected' : ''}>${esc(
-                c.name
-              )} (Level ${Core.toNum(c.level, 1)})</option>`
-          )
-          .join('')
-      : `<option value="">Menunggu data pabrik…</option>`;
-
-    const mfgOptions = s.mfgList.length
-      ? s.mfgList
-          .map(
-            (c) =>
-              `<option value="${esc(c.id)}" ${mfgComp && c.id === mfgComp.id ? 'selected' : ''}>${esc(
-                c.name
-              )} (Level ${Core.toNum(c.level, 1)})</option>`
-          )
-          .join('')
-      : `<option value="">Menunggu data pabrik…</option>`;
-
-    const scenarios = [
-      {
-        title: `1× Kerja Penuh (${fmtInt(s.energyMax)} energi)`,
-        sub: `Dipotong pajak negara ${fmtInt(s.sims.oneShift.taxUnits)} ${rawItemName}`,
-        sim: s.sims.oneShift
-      },
-      {
-        title: `Sisa sampai ${fmtInt(s.threshold)} energi`,
-        sub:
-          s.remainToThreshold > 0
-            ? `Butuh ${fmtInt(s.remainToThreshold)} energi (hasil penuh 100%)`
-            : `Hari ini sudah lewat batas ${fmtInt(s.threshold)}`,
-        sim: s.sims.remainToCap
-      },
-      {
-        title: `Penuh 0 → ${fmtInt(s.threshold)} energi`,
-        sub: `Target 1 hari paling optimal (tanpa lembur)`,
-        sim: s.sims.fullFreshCap
-      },
-      {
-        title: `Habiskan semua ${fmtInt(s.energyDrinks)} Minuman Energi`,
-        sub:
-          s.sims.allEd.overtimeEnergyUsed > 0
-            ? `Total ${fmtInt(s.sims.allEd.endEnergyToday)} energi (${fmtInt(s.sims.allEd.overtimeEnergyUsed)} kena lembur, berkurang ${fmtInt(s.sims.allEd.lostToOvertime)} unit)`
-            : `Semua masih di batas normal 100%`,
-        sim: s.sims.allEd
-      },
-      {
-        title: `Batas aman margin ≥${fmtInt(state.minOvertimeMarginPct)}% (${fmtInt(s.econ.overtimeGuard.conservativeMarginStopE)} E)`,
-        sub:
-          s.econ.overtimeGuard.conservativeMarginStopE > s.workEnergyToday
-            ? `Sisa kuota aman +${fmtInt(s.econ.overtimeGuard.conservativeMarginStopE - s.workEnergyToday)} minuman (konservatif)`
-            : `Hari ini sudah mencapai / melewati batas margin ${fmtInt(state.minOvertimeMarginPct)}%`,
-        sim: s.sims.safeMargin
-      },
-      {
-        title: `Sampai target ${fmtInt(state.customEnergyValue)} energi`,
-        sub:
-          s.sims.custom.overtimeEnergyUsed > 0
-            ? `Tambah ${fmtInt(s.sims.custom.addEnergy)} energi (efisiensi akhir ${fmtPct(s.sims.custom.endMarginalEfficiency, 0)})`
-            : `Tambah ${fmtInt(s.sims.custom.addEnergy)} energi (masih normal 100%)`,
-        sim: s.sims.custom
-      }
-    ];
-
-    const tableRows = scenarios
-      .map((sc) => {
-        const netSell = Core.calcGlobalSellProceeds(
-          sc.sim.netUnits,
-          s.rawPriceGold,
-          s.taxes.effectiveExportTaxRate
-        ).netGold;
-        const modal = sc.sim.addEnergy * state.edCostGold;
-        const untung = netSell - modal;
-        const margin = Core.calcMarginPct(untung, netSell);
-        return `
-          <tr>
-            <td>
-              <strong>${esc(sc.title)}</strong>
-              <div class="tiny">${esc(sc.sub)}</div>
-            </td>
-            <td class="r num"><strong class="gold">${fmtInt(sc.sim.netUnits)}</strong></td>
-            <td class="r num">
-              <strong class="${untung >= 0 ? 'pos' : 'neg'}">${s.rawPriceGold > 0 ? fmtSignedEmas(untung, 1) : '—'}</strong>
-              <div class="tiny">${s.rawPriceGold > 0 ? `Margin ${fmtDec(margin, 1)}%` : ''}</div>
-            </td>
-          </tr>`;
-      })
-      .join('');
-
-    const og = s.econ.overtimeGuard;
-    const consStop = og.conservativeMarginStopE;
-    const consBe = og.conservativeBreakEvenE;
-    const remainSafeEd = Math.max(0, consStop - s.workEnergyToday);
-    const remainSafeShifts = Math.ceil(remainSafeEd / Math.max(1, s.energyMax));
-    const ogCls =
-      consBe <= 0 || s.workEnergyToday > consBe
-        ? 'bad'
-        : consStop <= 0 || s.workEnergyToday > consStop
-        ? ''
-        : 'ok';
-    const limiterText =
-      og.hasBothChains
-        ? og.conservativeLimiter === 'INTEGRATED'
-          ? `patokan paling ketat: olah ${esc(mfgItemName)}`
-          : `patokan paling ketat: jual ${esc(rawItemName)}`
-        : `patokan: jual ${esc(rawItemName)}`;
-
-    const stopAdvice =
-      s.rawPriceGold > 0
-        ? `<div class="card">
-            <div class="card-hd">
-              <span class="card-title">🛡️ Batas Aman Minuman Energi (Anti-Minus)</span>
-              <span class="badge ${ogCls === 'ok' ? 'ok' : ogCls === 'bad' ? 'bad' : 'warn'} num">${
-                s.workEnergyToday > consBe && consBe > 0
-                  ? '🚨 STOP! Sudah Minus'
-                  : s.workEnergyToday > consStop && consStop > 0
-                  ? `⚠️ Lewat Margin ${fmtInt(og.minMarginPct)}%`
-                  : consStop > 0
-                  ? `✓ Aman (+${fmtInt(remainSafeEd)} kaleng)`
-                  : '⚠️ Harga di bawah target'
-              }</span>
-            </div>
-            <div class="row" style="margin-bottom:8px;">
-              <div class="field" style="flex:0 0 155px;">
-                <label for="inp-min-ot-margin">Jaga Margin Min (%)</label>
-                <input id="inp-min-ot-margin" type="number" min="0" max="80" step="5" value="${esc(state.minOvertimeMarginPct)}">
-              </div>
-              <div class="kpi" style="flex:1 1 180px;">
-                <div class="kpi-label">Stop Aman Konservatif (${esc(limiterText)})</div>
-                <div class="kpi-val num ${ogCls === 'ok' ? 'pos' : ogCls === 'bad' ? 'neg' : 'warn-txt'}">${consStop > 0 ? `${fmtInt(consStop)} energi/hari` : 'Tahan dulu (< target)'}</div>
-                <div class="kpi-sub">${
-                  consStop > s.workEnergyToday
-                    ? `Sisa kuota aman hari ini: +${fmtInt(remainSafeEd)} kaleng (~${fmtInt(remainSafeShifts)}× kerja)`
-                    : consStop > 0
-                    ? `Margin shift sekarang: ${fmtDec(og.curConservativeMarginPct, 1)}% · Impas 0%: ${fmtInt(consBe)} E`
-                    : `Margin 100% sekarang: ${fmtDec(og.curConservativeMarginPct, 1)}%`
-                }</div>
-              </div>
-            </div>
-            <div class="callout ${ogCls}">
-              ${
-                consStop > 0
-                  ? `<strong>Jaga margin tiap shift ≥ ${fmtInt(og.minMarginPct)}% (Modal ${fmtEmas(state.edCostGold)} / minuman):</strong><br>
-                     • Jual ${esc(rawItemName)} (${fmtEmas(s.rawPriceGold)}): aman s/d <strong class="num">${fmtInt(og.rawMarginStopE)} E</strong> (impas ${fmtInt(s.econ.raw.overtimeStopE)} E).<br>
-                     ${
-                       og.hasBothChains
-                         ? `• Olah jadi ${esc(mfgItemName)} (${fmtEmas(s.mfgPriceGold)}): aman s/d <strong class="num">${fmtInt(og.mfgMarginStopE)} E</strong> (impas ${fmtInt(s.econ.integrated.overtimeStopE)} E).<br>`
-                         : ''
-                     }
-                     • <strong>Saran paling aman:</strong> berhenti minum di <strong class="num">${fmtInt(consStop)} energi/hari</strong> — di titik ini shift terakhirmu tetap untung minimal <strong>${fmtInt(og.minMarginPct)}%</strong> baik jual ${esc(rawItemName)} maupun ${esc(mfgItemName)}!`
-                  : `<strong>Perhatian:</strong> Harga saat ini menghasilkan margin <strong>${fmtDec(og.curConservativeMarginPct, 1)}%</strong> (di bawah target aman ${fmtInt(og.minMarginPct)}%). Batas impas 0% di <strong class="num">${fmtInt(consBe)} energi/hari</strong>.`
-              }
-            </div>
-          </div>`
-        : '';
-
-    const st = s.storage;
-    const rawFillPct = Math.min(100, (st.rawProducedStock / Math.max(1, st.rawOutputCap)) * 100);
-    const prodAdv = s.advisor;
-    const prodTrClock = s.activeTraining ? formatWibClock(s.activeTraining.endsAtMs) : 'SEKARANG';
-    const nextStep = s.trainingPlan?.bestPlan?.firstStep;
-    const prodCashBanner =
-      prodAdv && (prodAdv.goldShortfall > 0 || prodAdv.upgradeIsReady)
-        ? `<div class="callout ${prodAdv.mode === 'URGENT' || prodAdv.upgradeIsReady ? 'bad' : ''}" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;">
-            <span style="font-size:11.5px;line-height:1.35;">${
-              prodAdv.mode === 'URGENT'
-                ? `🚨 <strong>${nextStep ? `${esc(nextStep.label)} Lv ${nextStep.targetLv}` : 'Latihan'} butuh +${fmtInt(prodAdv.trainShortfallCeil)} Emas</strong> (${esc(prodTrClock)}) — tahan beli Minuman!`
-                : prodAdv.upgradeIsReady
-                ? `🏭 <strong>EXP Pabrik Besi 100% SIAP UPGRADE</strong> (${fmtInt(prodAdv.upgradeFullGold)} Emas + ${fmtInt(prodAdv.rawUpgradeStatus?.burnRawUnits || 0)} Besi)!`
-                : prodAdv.listingsCoverAllObligations
-                ? `✅ <strong>Dagangan aktif (${fmtInt(prodAdv.activeListingsGoldAtBest)} Emas)</strong> sudah cukup tutup ${prodAdv.upgradeReserveGold > 0 ? 'Latihan + Upgrade Pabrik' : 'Latihan'} (${fmtInt(prodAdv.totalRequiredGold)} Emas) — tahan beli Minuman tunai dulu.`
-                : `⚡ <strong>Siapkan ${fmtInt(prodAdv.totalRequiredGold)} Emas</strong> (${prodAdv.upgradeReserveGold > 0 ? `Latihan + Upgrade Pabrik` : `${esc(prodTrClock)}`}) — batas beli minuman tunai 0.`
-            }</span>
-            <button type="button" class="chip" data-jump-tab="profit" style="flex:0 0 auto;">Saran &amp; Jadwal</button>
-          </div>`
-        : '';
-
-    return `
-      ${prodCashBanner}
-      <div class="card">
-        <div class="card-hd">
-          <span class="card-title">Energi Kerja Hari Ini</span>
-          <span class="badge ${overCap ? 'warn' : 'ok'}">${overCap ? `Sedang Lembur (${fmtPct(s.curMarginalEff, 0)})` : 'Hasil Normal 100%'}</span>
-        </div>
-        <div class="kpi-grid">
-          <div class="kpi">
-            <div class="kpi-label">Sudah Dipakai</div>
-            <div class="kpi-val num">${fmtInt(s.workEnergyToday)}</div>
-            <div class="kpi-sub">Batas ${fmtInt(s.threshold)}</div>
-          </div>
-          <div class="kpi">
-            <div class="kpi-label">Sisa ke ${fmtInt(s.threshold)}</div>
-            <div class="kpi-val num ${s.remainToThreshold > 0 ? 'pos' : 'warn-txt'}">${fmtInt(s.remainToThreshold)}</div>
-            <div class="kpi-sub">~${fmtInt(shiftsNeededToCap)}× kerja</div>
-          </div>
-          <div class="kpi">
-            <div class="kpi-label">Minuman Energi</div>
-            <div class="kpi-val num sky">${fmtInt(s.energyDrinks)}</div>
-            <div class="kpi-sub">Energi ${fmtInt(s.liveEnergy)}/${fmtInt(s.energyMax)}</div>
-          </div>
-        </div>
-        <div class="bar-wrap">
-          <div class="bar-track"><div class="bar-fill ${overCap ? 'over' : ''}" style="width:${pctCap.toFixed(1)}%"></div></div>
-          <div class="bar-meta num">
-            <span>Di bawah ${fmtInt(s.threshold)} hasil penuh 100%</span>
-            <span>${fmtPct(s.workEnergyToday / s.threshold, 0)}</span>
-          </div>
-        </div>
+    const { sims, storage, rawUpgradeStatus: up, rawUpgrade: gain } = s;
+    const raw = Core.itemDisplayName(s.rawItemType);
+    const product = Core.itemDisplayName(s.mfgItemType, s.mfgTier);
+    const stop = s.econ.overtimeGuard.conservativeMarginStopE;
+    const spare = Math.max(0, Math.floor(stop - s.workEnergyToday));
+    const line = (name, sim) => `<tr><td>${esc(name)}</td><td class="r">${fmtInt(sim.addEnergy)}</td>
+      <td class="r">${fmtInt(sim.netUnits)}</td><td class="r">${fmtInt(sim.workXp)}</td></tr>`;
+    return `<div class="card">
+      <div class="eyebrow">Kerja hari ini</div>
+      <div class="lead">${s.remainToThreshold > 0 ? `${fmtInt(s.remainToThreshold)} energi sebelum lembur`
+        : `Lembur ${fmtInt(s.workEnergyToday - s.threshold)} energi`}</div>
+      ${meter(s.workEnergyToday / s.threshold * 100)}
+      <div class="pair tiny"><span>${fmtInt(s.workEnergyToday)} / ${fmtInt(s.threshold)} energi</span>
+        <span>Efisiensi ${fmtPct(s.curMarginalEff)} · ${fmtInt(s.energyDrinks)} minuman</span></div>
+      ${s.rawRate && s.econ.bestPrimary !== 'UNKNOWN' ? pair(`Sisa pada margin ≥ ${state.minOvertimeMarginPct}%`, `${fmtInt(spare)} energi`, spare ? 'pos' : 'warn') : ''}
+      ${s.rawRate ? pair(`${raw} per giliran penuh`, `${fmtInt(sims.oneShift.netUnits)} unit`) : ''}
+      ${s.mfgRate ? pair(`${product} per giliran penuh`, `${fmtInt(sims.mfgOneShift.netUnits)} unit`) : ''}
       </div>
-
       <div class="card">
-        <div class="card-hd">
-          <span class="card-title">Pabrik Kamu</span>
-          <span class="badge ok">${esc(rawRate?.regionName || 'Lokasi')}${rawRate?.cityRank && rawRate.cityRank <= 3 ? ` · Juara #${rawRate.cityRank}` : ''}</span>
-        </div>
-        <div class="row">
-          <div class="field"><label for="sel-raw">Pabrik Bahan Mentah (Besi)</label><select id="sel-raw">${rawOptions}</select></div>
-          <div class="field"><label for="sel-mfg">Pabrik Senjata / Olahan</label><select id="sel-mfg">${mfgOptions}</select></div>
-        </div>
-        ${
-          rawRate
-            ? `<div class="tiny" style="margin-top:8px;">
-                1 Minuman Energi menghasilkan <strong class="pos num">${fmtDec(rawRate.estNetPer1E, 2)} ${esc(rawItemName)} bersih</strong>
-                (sudah dipotong pajak produksi ${fmtPct(rawRate.rawTaxRate, 1)}).
-              </div>`
-            : `<div class="tiny" style="margin-top:8px;">Sedang memuat daftar pabrik kamu…</div>`
-        }
+        ${factoryPicker(s)}
+        ${!s.rawRate && !s.mfgRate ? 'Belum ada data pabrik.' : ''}
+        ${s.rawRate ? `${pair('Gudang ' + raw, `${fmtInt(storage.rawProducedStock)} / ${fmtInt(storage.rawOutputCap)}`)}
+          ${pair('Giliran penuh yang masih muat', fmtInt(storage.rawShiftsUntilFull), storage.rawShiftsUntilFull < 1 ? 'neg' : '')}` : ''}
+        ${s.mfgRate && s.rawReq.standardRawChain ? `${pair('Bahan di pabrik', `${fmtInt(storage.mfgRawStock)} / ${fmtInt(storage.mfgRawCap)}`)}
+          ${pair('Bisa dibuat sekarang', `${fmtInt(storage.mfgCraftableNow)} ${product}`)}` : ''}
+        <div class="chip-row"><button data-jump-tab="profit">Bandingkan laba</button><button data-jump-tab="workers">Lihat pekerja</button></div>
       </div>
-
-      <div class="card">
-        <div class="card-hd">
-          <span class="card-title">Berapa ${esc(rawItemName)} yang Dihasilkan?</span>
-        </div>
-        <div class="row" style="margin-bottom:4px;">
-          <div class="field">
-            <label for="inp-ed-val">Coba target total energi hari ini</label>
-            <input id="inp-ed-val" type="number" min="0" step="500" value="${esc(state.customEnergyValue)}">
-          </div>
-          <div class="field" style="flex:0 0 135px;">
-            <label for="inp-ed-stock">Ubah stok Minuman Energi</label>
-            <input id="inp-ed-stock" type="number" min="0" step="100" placeholder="${fmtInt(s.energyDrinks)}" value="${esc(state.overrides.energyDrinks)}">
-          </div>
-        </div>
-        <div class="chip-row" style="margin-bottom:9px;">
-          ${consStop > 0 ? `<button type="button" class="chip ${state.customEnergyValue === consStop ? 'active' : ''}" data-preset-energy="${consStop}">🛡️ Aman ${fmtInt(og.minMarginPct)}% (${fmtInt(consStop)})</button>` : ''}
-          ${[12500, 15000, 17500, 20000, 25000]
-            .map(
-              (v) =>
-                `<button type="button" class="chip ${state.customEnergyValue === v ? 'active' : ''}" data-preset-energy="${v}">${fmtInt(v)}</button>`
-            )
-            .join('')}
-        </div>
-        <table>
-          <thead>
-            <tr><th>Skenario Kerja</th><th class="r">${esc(rawItemName)}</th><th class="r">Perkiraan Untung</th></tr>
-          </thead>
-          <tbody>${tableRows}</tbody>
-        </table>
-      </div>
-
-      ${stopAdvice}
-
-      ${
-        rawRate && mfgRate
-          ? `<div class="card">
-              <div class="card-hd">
-                <span class="card-title">Kalau Besinya Diolah Sendiri Jadi ${esc(mfgItemName)}</span>
-                <span class="badge info">1 ${esc(mfgItemName)} = ${fmtInt(s.rawReq.unitsPerOutput)} ${esc(rawItemName)}</span>
-              </div>
-              <div class="kpi-grid cols-2">
-                <div class="kpi">
-                  <div class="kpi-label">Dari 12.500 energi penuh</div>
-                  <div class="kpi-val num gold">${fmtInt(s.sims.chainFullCap.mfgProduced)} ${esc(mfgItemName)}</div>
-                  <div class="kpi-sub">Bagi energi: ${fmtPct(s.econ.integrated.rawEnergyShareRatio, 0)} Besi · ${fmtPct(s.econ.integrated.mfgEnergyShareRatio, 0)} Rakit</div>
-                </div>
-                <div class="kpi">
-                  <div class="kpi-label">Habis semua ${fmtInt(s.energyDrinks)} minuman</div>
-                  <div class="kpi-val num gold">${fmtInt(s.sims.chainAllEd.mfgProduced)} ${esc(mfgItemName)}</div>
-                  <div class="kpi-sub">1× shift rakit = ${fmtInt(s.sims.mfgOneShift.netUnits)} unit</div>
-                </div>
-              </div>
-            </div>`
-          : ''
-      }
-
-      <details class="fold">
-        <summary>Cek Stok Gudang Pabrik &amp; Detail Bonus</summary>
-        ${
-          rawComp
-            ? `<div class="tiny" style="margin-bottom:7px;">
-                <strong>Gudang ${esc(rawComp.name)}:</strong> terisi <span class="num">${fmtInt(st.rawProducedStock)} / ${fmtInt(st.rawOutputCap)}</span> (${fmtDec(rawFillPct, 1)}%) — masih muat ~<strong class="num">${fmtInt(st.rawShiftsUntilFull)}× kerja penuh</strong>.
-              </div>`
-            : ''
-        }
-        ${
-          mfgComp
-            ? `<div class="tiny" style="margin-bottom:7px;">
-                <strong>Bahan di ${esc(mfgComp.name)}:</strong> <span class="num">${fmtInt(st.mfgRawStock)}</span> ${esc(rawItemName)} (cukup untuk rakit <strong class="gold num">${fmtInt(st.mfgCraftableNow)} ${esc(mfgItemName)}</strong> · 1 shift butuh ${fmtInt(st.mfgRawNeededPerShift)} bahan).
-              </div>`
-            : ''
-        }
-        <div class="tiny">
-          Bonus aktif: Mahkota Kota <strong>×${fmtDec(rawRate?.crown || 1, 2)}</strong> · Konvoi Bengkel <strong>+${fmtDec(s.convoy.mobileWorkshopPct, 0)}%</strong> · Konvoi Rumah Sakit <strong>+${fmtDec(s.convoy.fieldHospitalPct, 0)}%</strong>.
-        </div>
-      </details>
-    `;
+      ${s.rawRate ? `<details class="fold"><summary>Produksi ${esc(raw)} dan lembur</summary>
+        <div class="row">${numberField('inp-ed-val', 'Target energi hari ini', s.effectiveCustomEnergy)}
+          ${numberField('inp-ed-stock', 'Stok minuman', s.energyDrinks)}
+          ${numberField('inp-min-ot-margin', 'Margin minimum (%)', state.minOvertimeMarginPct)}</div>
+        <table><thead><tr><th>Periode</th><th class="r">Energi</th><th class="r">Unit bersih</th><th class="r">XP</th></tr></thead>
+          <tbody>${line('Satu giliran', sims.oneShift)}${line('Sisa normal', sims.remainToCap)}
+          ${line('Sehari penuh', sims.fullFreshCap)}${line('Semua minuman', sims.allEd)}
+          ${line('Sampai target', sims.custom)}${line('Batas margin', sims.safeMargin)}</tbody></table>
+        <div class="tiny">Pajak produksi ${fmtPct(s.taxes.prodTaxRate, 2)} · ${fmtInt(sims.custom.lostToOvertime)} unit hilang akibat lembur pada target ini.</div>
+        ${s.chainCompatible ? pair('Jika diolah sehari penuh', `${fmtInt(sims.chainFullCap.mfgProduced)} ${product}`) +
+          pair('Energi bahan / olahan', `${fmtInt(sims.chainFullCap.rawEnergy)} / ${fmtInt(sims.chainFullCap.mfgEnergy)}`) +
+          pair('Jika semua minuman dipakai', `${fmtInt(sims.chainAllEd.mfgProduced)} ${product}`) : ''}
+        ${pair('Faktor keahlian / industri', `×${fmtDec(s.rawRate.mSkill)} / ×${fmtDec(s.rawRate.mIndustry)}`)}
+        ${pair('Faktor wilayah / pabrik', `×${fmtDec(s.rawRate.regionResMult)} / ×${fmtDec(s.rawRate.mCompany)}`)}
+      </details>` : ''}
+      ${up ? `<details class="fold"><summary>Naik ke level ${up.nextLevel} · ${fmtDec(up.expPct, 1)}% EXP</summary>
+        <strong>${esc(up.companyName)}</strong>${meter(up.expPct)}
+        ${pair('EXP', `${fmtInt(up.expCurrent)} / ${fmtInt(up.expNeed)}`)}
+        ${pair('Perkiraan siap', up.isReadyNow ? 'Sekarang' : up.etaMs ? formatWibClock(up.etaMs) : '—')}
+        ${pair('Biaya', `${fmtEmas(up.goldCost, 0)} + ${fmtInt(up.burnRawUnits)} ${up.burnItemName}`)}
+        ${pair('Kekurangan di gudang', `${fmtInt(up.burnStockShortfall)} unit`)}
+        ${gain ? `${pair('Tambahan per hari', `${fmtInt(gain.extraUnitsPerDay)} unit · ${fmtEmas(gain.extraGoldPerDay)}`)}
+          ${pair('Balik modal', Number.isFinite(gain.paybackDays) ? fmtDec(gain.paybackDays, 1) + ' hari' : '—')}
+          <div class="row">${numberField('inp-up-raw-g', 'Biaya emas', s.effUpgradeRawGold)}${numberField('inp-up-raw-b', 'Biaya bahan', s.effUpgradeRawBurn)}</div>` : ''}
+      </details>` : ''}`;
   }
 
   function fmtHmDuration(sec) {
@@ -5918,7 +4990,8 @@
 
   function fmtWibHm(ms) {
     if (!Number.isFinite(ms)) return '—';
-    const d = new Date(ms + 7 * 3600 * 1000);
+    const info = getLocalTzInfo();
+    const d = new Date(ms + info.offsetMin * 60000);
     const hh = String(d.getUTCHours()).padStart(2, '0');
     const mm = String(d.getUTCMinutes()).padStart(2, '0');
     return `${hh}.${mm}`;
@@ -5928,6 +5001,7 @@
     const tp = s.trainingPlan;
     if (!tp || !tp.bestPlan) return '';
     const bp = tp.bestPlan;
+    const tzLbl = s.localTz?.label || getLocalTzInfo().label;
     const disc = tp.discountSummary || { totalDisc: 0, regionDisc: 0, convoyDisc: 0, premDisc: 0, libDisc: 0 };
     const idleMin = bp.sleepIdleMin;
     const effCls = idleMin <= 60 ? 'ok' : idleMin <= 135 ? 'warn' : 'bad';
@@ -5937,9 +5011,9 @@
     const timelineRows = bp.steps
       .map((st, idx) => {
         const tag = st.isOvernight
-          ? '<span class="badge info" style="padding:1px 6px;font-size:10px;">🌙 Tidur</span>'
+          ? '<span class="badge info" style="padding:1px 6px;font-size:10px;">Tidur</span>'
           : idx === 0
-          ? '<span class="badge ok" style="padding:1px 6px;font-size:10px;">Klik #1</span>'
+          ? '<span class="badge ok" style="padding:1px 6px;font-size:10px;">Pertama</span>'
           : '<span class="tiny">Siang</span>';
         return `
           <tr>
@@ -5949,25 +5023,6 @@
           </tr>`;
       })
       .join('');
-
-    const trapHtml =
-      tp.worstTrap && tp.savedMinVsWorst >= 30
-        ? `<div class="callout" style="margin-top:8px;">
-            <strong>⚠️ Hindari salah klik:</strong> Jangan pilih <strong>${esc(tp.worstTrap.firstStep.label)} Lv ${tp.worstTrap.firstStep.targetLv}</strong> jam ${fmtWibHm(tp.worstTrap.firstStep.startMs)} WIB (selesai ${fmtWibHm(tp.worstTrap.overnightStep.endMs)} WIB saat tidur → <strong>idle ${fmtHmDuration(tp.worstTrap.sleepIdleMin * 60)}</strong>!).
-            Dengan jadwal di atas kamu hemat <strong>${fmtHmDuration(tp.savedMinVsWorst * 60)}</strong>!
-          </div>`
-        : '';
-
-    const activeSleepBanner = tp.activeEndsDuringSleep
-      ? `<div class="callout info" style="margin-bottom:8px;">
-          <strong>🌙 Latihan sekarang sudah mengisi slot tidur malam ini</strong> (selesai ${formatWibClock(s.activeTraining.endsAtMs)}${tp.tonightIdleMin > 0 ? `, sisa idle ~${fmtHmDuration(tp.tonightIdleMin * 60)} sampai bangun` : ', 0 mnt idle!'}). Di bawah ini rencana mulai bangun <strong>${fmtWibHm(tp.planStartMs)} WIB</strong>:
-        </div>`
-      : '';
-
-    const eduTipHtml = tp.fullSleepEduLv
-      ? `<div class="tiny" style="margin-top:6px;">💡 <strong>Tips Slot Tidur:</strong> Pakai <strong>Kekuatan/Ekonomi</strong> di siang hari agar pas sebelum <strong>${esc(state.sleepTime)} WIB</strong> kamu klik <strong>Pendidikan</strong> (atau Ekonomi tinggi). Mulai <strong>Pendidikan Lv ${tp.fullSleepEduLv}</strong>, durasinya sudah <strong>${fmtHmDuration(tp.fullSleepEduSec)}</strong> — menutup hampir 100% tidur ${esc(state.sleepTime)}–${esc(state.wakeTime)} WIB!</div>`
-      : '';
-
     const durListHtml = ['strength', 'economy', 'education']
       .map((k) => {
         const d = tp.statDurations[k];
@@ -5978,69 +5033,68 @@
     return `
       <div class="card">
         <div class="card-hd">
-          <span class="card-title">🗓️ Rencana Latihan &amp; Jadwal Tidur (WIB)</span>
+          <span class="card-title">Jadwal latihan · ${esc(tzLbl)}</span>
           <span class="badge ${effCls} num">Efisiensi ${fmtDec(bp.efficiencyPct, 0)}%</span>
         </div>
-        ${activeSleepBanner}
+        ${s.activeTraining ? pair('Sedang latihan', `${s.activeTraining.label} · selesai ${formatWibClock(s.activeTraining.endsAtMs)}`) : ''}
         <div class="kpi-grid" style="margin-bottom:8px;">
           <div class="kpi">
-            <div class="kpi-label">Klik Berikutnya</div>
+            <div class="kpi-label">Berikutnya</div>
             <div class="kpi-val" style="font-size:13px;">${esc(first.label)} ${first.targetLv}</div>
-            <div class="kpi-sub num">${fmtWibHm(first.startMs)} WIB · ${fmtHmDuration(first.durationSec)}</div>
+            <div class="kpi-sub num">${fmtWibHm(first.startMs)} ${esc(tzLbl)} · ${fmtHmDuration(first.durationSec)}</div>
           </div>
           <div class="kpi">
-            <div class="kpi-label">Slot Tidur (${esc(state.sleepTime)})</div>
+            <div class="kpi-label">${bp.reachedSleep ? `Slot Tidur (${esc(state.sleepTime)})` : 'Akhir Rangkaian'}</div>
             <div class="kpi-val sky" style="font-size:13px;">${esc(night.label)} ${night.targetLv}</div>
             <div class="kpi-sub num">${fmtWibHm(night.startMs)} → ${fmtWibHm(night.endMs)}</div>
           </div>
           <div class="kpi">
-            <div class="kpi-label">Idle Tidur</div>
-            <div class="kpi-val num ${effCls === 'ok' ? 'pos' : effCls === 'warn' ? 'warn-txt' : 'neg'}">${idleMin === 0 ? '0 mnt!' : fmtHmDuration(idleMin * 60)}</div>
-            <div class="kpi-sub">Total ${fmtInt(bp.totalGold)} Emas</div>
+            <div class="kpi-label">${bp.reachedSleep ? 'Idle Tidur' : 'Total Biaya'}</div>
+            <div class="kpi-val num ${effCls === 'ok' ? 'pos' : effCls === 'warn' ? 'warn-txt' : 'neg'}">${bp.reachedSleep ? (idleMin === 0 ? '0 mnt' : fmtHmDuration(idleMin * 60)) : `${fmtInt(bp.totalGold)} Emas`}</div>
+            <div class="kpi-sub">${bp.reachedSleep ? `Total ${fmtInt(bp.totalGold)} Emas` : `${bp.steps.length} sesi cepat`}</div>
           </div>
         </div>
         <table>
           <thead>
-            <tr><th>Jam WIB</th><th>Urutan Latihan Terbaik</th><th class="r">Sesi</th></tr>
+            <tr><th>Jam ${esc(tzLbl)}</th><th>Urutan Latihan Terbaik</th><th class="r">Sesi</th></tr>
           </thead>
           <tbody>${timelineRows}</tbody>
         </table>
         <div class="chip-row" style="margin-top:8px;">
-          <button type="button" class="chip" id="btn-export-ics" title="Unduh jadwal ke aplikasi Kalender HP / Google Calendar (alarm tepat waktu selesai)">📅 Simpan ke Kalender (.ics)</button>
-          <button type="button" class="chip ${state.trainNotifyEnabled ? 'active' : ''}" id="btn-toggle-train-notif" title="Bunyi & notifikasi browser saat tab terbuka tepat ketika latihan selesai">🔔 Pengingat Tab: ${state.trainNotifyEnabled ? 'Aktif' : 'Mati'}</button>
-          <button type="button" class="chip" id="btn-test-chime" title="Tes suara pengingat (menggunakan volume Media)">🔊 Tes Bunyi</button>
+          <button type="button" class="chip" id="btn-export-ics" title="Unduh jadwal ke aplikasi Kalender HP / Google Calendar (alarm tepat waktu selesai)">Simpan ke Kalender (.ics)</button>
+          <button type="button" class="chip ${state.trainNotifyEnabled ? 'active' : ''}" id="btn-toggle-train-notif" title="Bunyi & notifikasi browser saat tab terbuka tepat ketika latihan selesai">Pengingat Tab: ${state.trainNotifyEnabled ? 'Aktif' : 'Mati'}</button>
+          <button type="button" class="chip" id="btn-test-chime" title="Tes suara pengingat (menggunakan volume Media)">Tes Bunyi</button>
         </div>
-        ${trapHtml}
-        ${eduTipHtml}
         <details class="fold" style="margin-top:8px;">
-          <summary>Atur Jam Tidur (${esc(state.sleepTime)}–${esc(state.wakeTime)}) &amp; Target Stat</summary>
+          <summary>Atur Jam Tidur (${esc(state.sleepTime)}–${esc(state.wakeTime)} ${esc(tzLbl)}) &amp; Target Stat</summary>
           <div class="row" style="margin-bottom:7px;">
             <div class="field">
-              <label for="inp-sleep-time">Jam Tidur (WIB)</label>
+              <label for="inp-sleep-time">Jam Tidur (${esc(tzLbl)})</label>
               <input id="inp-sleep-time" type="time" value="${esc(state.sleepTime)}">
             </div>
             <div class="field">
-              <label for="inp-wake-time">Jam Bangun (WIB)</label>
+              <label for="inp-wake-time">Jam Bangun (${esc(tzLbl)})</label>
               <input id="inp-wake-time" type="time" value="${esc(state.wakeTime)}">
             </div>
           </div>
           <div class="row" style="margin-bottom:7px;">
             <div class="field">
-              <label for="inp-target-eco">Target Ekonomi</label>
-              <input id="inp-target-eco" type="number" min="1" max="999" value="${esc(state.targetEco)}">
+              <label for="inp-target-eco">Target Ekonomi (kosong = otomatis)</label>
+              <input id="inp-target-eco" type="number" min="1" max="999" placeholder="Auto (${fmtInt(tp.resolvedTargetEco)})" value="${state.targetEco !== null ? esc(state.targetEco) : ''}">
             </div>
             <div class="field">
-              <label for="inp-target-edu">Target Pendidikan</label>
-              <input id="inp-target-edu" type="number" min="1" max="999" value="${esc(state.targetEdu)}">
+              <label for="inp-target-edu">Target Pendidikan (kosong = otomatis)</label>
+              <input id="inp-target-edu" type="number" min="1" max="999" placeholder="Auto (${fmtInt(tp.resolvedTargetEdu)})" value="${state.targetEdu !== null ? esc(state.targetEdu) : ''}">
             </div>
           </div>
           <div class="row" style="margin-bottom:7px;">
             <div class="field">
               <label for="sel-day-focus">Prioritas Latihan Siang</label>
               <select id="sel-day-focus">
-                <option value="auto" ${state.trainDayFocus === 'auto' ? 'selected' : ''}>Seimbang (Ekonomi ke target + Kekuatan Merc)</option>
-                <option value="strength_first" ${state.trainDayFocus === 'strength_first' ? 'selected' : ''}>Kebut Kekuatan (Merc Utama)</option>
-                <option value="economy_first" ${state.trainDayFocus === 'economy_first' ? 'selected' : ''}>Kebut Ekonomi Dulu</option>
+                <option value="auto" ${state.trainDayFocus === 'auto' ? 'selected' : ''}>Seimbang (Ekonomi ke target + Kekuatan)</option>
+                <option value="strength_first" ${state.trainDayFocus === 'strength_first' ? 'selected' : ''}>Fokus Kekuatan (Tempur / Merc)</option>
+                <option value="economy_first" ${state.trainDayFocus === 'economy_first' ? 'selected' : ''}>Fokus Ekonomi (Produksi Pabrik)</option>
+                <option value="education_first" ${state.trainDayFocus === 'education_first' ? 'selected' : ''}>Fokus Pendidikan (Percepat Latihan)</option>
                 <option value="anti_idle" ${state.trainDayFocus === 'anti_idle' ? 'selected' : ''}>Anti-Idle Maksimal (Penuh 24 Jam)</option>
               </select>
             </div>
@@ -6059,603 +5113,124 @@
 
   function fmtWaitHrs(h) {
     if (!Number.isFinite(h)) return '—';
-    if (h <= 0.05) return 'Langsung (Antrian #1)';
+    if (h === 0) return 'Terdepan';
     if (h < 1) return `~${Math.max(1, Math.round(h * 60))} mnt`;
     if (h < 24) return `~${fmtDec(h, 1)} jam`;
     return `~${fmtDec(h / 24, 1)} hari`;
   }
 
-  function renderMarketQueueCard(s) {
-    const q = s.queueStrategy;
-    if (!q) return '';
-    const rawItemName = Core.itemDisplayName(s.rawItemType, 'T1');
-    const mfgItemName = Core.itemDisplayName(s.mfgItemType, s.mfgTier);
-    const activeItemName = state.queueItemMode === 'raw' ? rawItemName : mfgItemName;
-    const liveImpPct = Math.round((s.taxes.rawImportTaxRate || 0) * 100);
-    const simImpPct = Math.round(q.buyerImportTaxRate * 100);
-
-    const badgeCls =
-      q.action === 'UNDERCUT' ? 'warn' : q.action === 'AVOID_TAX_WAR' ? 'bad' : 'ok';
-    const badgeLbl =
-      q.action === 'UNDERCUT'
-        ? 'Potong −0,01'
-        : q.action === 'WTO_HOLD'
-        ? 'Keunggulan WTO'
-        : q.action === 'AVOID_TAX_WAR'
-        ? 'Hindari Perang Pajak'
-        : 'Antre Termurah';
-
-    const myRowsHtml = q.myQueueRows.length
-      ? `<table style="margin-bottom:8px;">
-          <thead>
-            <tr><th>Daganganmu</th><th class="r">Urutan &amp; Di Depan</th><th class="r">Est. Mulai Laku</th></tr>
-          </thead>
-          <tbody>
-            ${q.myQueueRows
-              .map((r) => {
-                const stCls = r.status === 'FRONT' ? 'pos' : r.status === 'OK' ? 'gold' : r.status === 'SLOW' ? 'warn-txt' : 'neg';
-                return `
-                  <tr>
-                    <td class="num"><strong>×${fmtInt(r.qty)} @ ${fmtEmas(r.priceGold)}</strong>${simImpPct > 0 ? `<div class="tiny">Biaya akhir: ${fmtDec(r.myLanded, 3)}g</div>` : ''}</td>
-                    <td class="r num">
-                      <strong class="${stCls}">#${r.rank} / ${r.totalOrders}</strong>
-                      <div class="tiny">${fmtInt(r.totalAheadUnits)} unit di depan${r.aheadTaxedSkipped > 0 ? ` (<span class="pos">salip ${fmtInt(r.aheadTaxedSkipped)}</span>)` : ''}</div>
-                    </td>
-                    <td class="r num">
-                      <strong class="${stCls}">${esc(fmtWaitHrs(r.estStartHours))}</strong>
-                      <div class="tiny">Habis ${esc(fmtWaitHrs(r.estFullHours))}</div>
-                    </td>
-                  </tr>`;
-              })
-              .join('')}
-          </tbody>
-        </table>`
-      : '';
-
-    const taxGuideHtml =
-      simImpPct > 0
-        ? `<div class="kpi-grid cols-2" style="margin-bottom:8px;">
-            <div class="kpi">
-              <div class="kpi-label">Jika Bebas Pajak (WTO/Dagang)</div>
-              <div class="kpi-val num pos">s/d ${fmtEmas(q.wtoMaxPrice)}</div>
-              <div class="kpi-sub">Tetap kalahkan penjual kena ${simImpPct}% di ${fmtEmas(q.bestBaseAsk)}</div>
-            </div>
-            <div class="kpi">
-              <div class="kpi-label">Jika Kena Pajak Impor ${simImpPct}%</div>
-              <div class="kpi-val num ${q.marginAtTaxBeatPct >= 15 ? 'gold' : 'neg'}">${fmtEmas(q.taxBeatPrice)}</div>
-              <div class="kpi-sub">Harga salip WTO (Margin ${fmtDec(q.marginAtTaxBeatPct, 1)}%)</div>
-            </div>
-          </div>`
-        : '';
-
-    return `
-      <div class="card">
-        <div class="card-hd">
-          <span class="card-title">📊 Antrian Pasar Global &amp; Strategi Jual</span>
-          <span class="badge ${badgeCls}">${esc(badgeLbl)}</span>
-        </div>
-        <div class="chip-row" style="margin-top:0;margin-bottom:8px;">
-          <button type="button" class="chip ${state.queueItemMode === 'mfg' ? 'active' : ''}" data-queue-item="mfg">${esc(mfgItemName)}</button>
-          <button type="button" class="chip ${state.queueItemMode === 'raw' ? 'active' : ''}" data-queue-item="raw">${esc(rawItemName)}</button>
-        </div>
-        <div class="row" style="margin-bottom:7px;">
-          <div class="field">
-            <label for="sel-q-imptax">Simulasi Pajak Impor Pembeli</label>
-            <select id="sel-q-imptax">
-              <option value="auto" ${state.queueSimImportTax === 'auto' ? 'selected' : ''}>Pajak Negaramu (${liveImpPct}%)</option>
-              <option value="0" ${state.queueSimImportTax === '0' ? 'selected' : ''}>0% (Pembeli Bebas Pajak)</option>
-              <option value="5" ${state.queueSimImportTax === '5' ? 'selected' : ''}>5% (Pembeli Berpajak Ringan)</option>
-              <option value="10" ${state.queueSimImportTax === '10' ? 'selected' : ''}>10% (Pembeli Berpajak Sedang)</option>
-              <option value="15" ${state.queueSimImportTax === '15' ? 'selected' : ''}>15% (Pembeli Berpajak Tinggi)</option>
-            </select>
-          </div>
-        </div>
-        ${
-          simImpPct > 0
-            ? `<label class="toggle-line" style="cursor:pointer;margin-bottom:8px;font-size:11.5px;">
-                <span>Pembeli sesama <strong>WTO / Perjanjian Dagang</strong> (daganganmu 0% pajak impor)</span>
-                <input id="chk-q-exempt" type="checkbox" ${state.queueMyExempt ? 'checked' : ''}>
-              </label>`
-            : ''
-        }
-        <div class="kpi-grid" style="margin-bottom:8px;">
-          <div class="kpi">
-            <div class="kpi-label">Tembok Termurah</div>
-            <div class="kpi-val num gold">${fmtInt(q.wallUnitsAtBest)}</div>
-            <div class="kpi-sub">${q.wallOrdersAtBest} jualan · ${esc(fmtWaitHrs(q.estWaitAtBestHours))}</div>
-          </div>
-          <div class="kpi">
-            <div class="kpi-label">Laku 24 Jam</div>
-            <div class="kpi-val num sky">${fmtInt(q.units24h)}</div>
-            <div class="kpi-sub">~${fmtInt(q.unitsPerHour)} unit / jam</div>
-          </div>
-          <div class="kpi">
-            <div class="kpi-label">Pasang vs −0,01</div>
-            <div class="kpi-val num">${fmtDec(q.matchPrice, 2)} / ${fmtDec(q.undercutPrice, 2)}</div>
-            <div class="kpi-sub">Margin ${fmtDec(q.marginAtMatchPct, 1)}% / ${fmtDec(q.marginAtUndercutPct, 1)}%</div>
-          </div>
-        </div>
-        ${myRowsHtml}
-        ${taxGuideHtml}
-        <div class="callout ${badgeCls === 'warn' ? '' : badgeCls}">
-          <strong>${esc(q.headline)}</strong><br>
-          ${esc(q.detail)}
-        </div>
-        <div class="tiny" style="margin-top:6px;">
-          💡 Info antrian <strong>${esc(activeItemName)}</strong>: di harga sama berlaku antrian masuk duluan (FIFO). Mengurangi stok tetap jaga posisimu; mengubah harga/menambah stok memindahkanmu ke belakang antrian harga baru.${
-            simImpPct > 0 ? ' Buka halaman <strong>Pasar Global</strong> sekali agar status WTO/Perjanjian Dagang tiap penjual terbaca otomatis.' : ''
-          }
-        </div>
-      </div>
-    `;
+  function saleAdvice(s) {
+    const raw = Core.itemDisplayName(s.rawItemType);
+    const product = Core.itemDisplayName(s.mfgItemType, s.mfgTier);
+    const { bestPrimary, integrated } = s.econ;
+    if (bestPrimary === 'UNKNOWN') return ['Belum bisa dibandingkan', 'Periksa pilihan pabrik, harga pasar dan data pajak.'];
+    if (bestPrimary === 'HOLD') return ['Tahan dulu', 'Harga saat ini belum memberikan laba setelah biaya dan pajak.'];
+    const process = bestPrimary === 'INTEGRATED';
+    const title = process ? `Olah jadi ${product}` : `Jual ${raw}`;
+    if (!s.chainCompatible) return [title, 'Hanya bahan baku yang dihitung. Pilih pabrik olahan yang sesuai untuk membandingkan.'];
+    const gap = Math.abs(integrated.deltaVsRawPer1E * 1000);
+    return [title, gap < 0.005 ? 'Laba setara. Jual langsung menghemat satu tahap.'
+      : `Lebih untung ${fmtEmas(gap)} per 1.000 energi dibanding ${process ? 'menjual ' + raw : 'mengolah menjadi ' + product}.`];
   }
 
-  // ---- TAB 2: UNTUNG & HARGA JUAL ----
   function renderProfitTab(s) {
-    const rawItemName = Core.itemDisplayName(s.rawItemType, 'T1');
-    const mfgItemName = Core.itemDisplayName(s.mfgItemType, s.mfgTier);
-    const ec = s.econ;
+    const { raw, integrated, marketCraft, bestPrimary } = s.econ;
+    const [title, reason] = saleAdvice(s);
+    const rawName = Core.itemDisplayName(s.rawItemType);
+    const product = Core.itemDisplayName(s.mfgItemType, s.mfgTier);
+    const a = s.advisor;
     const tx = s.taxes;
-
-    const diff12500 = ec.integrated.deltaVsRawPer1E * s.threshold;
-    const headline =
-      ec.bestPrimary === 'INTEGRATED'
-        ? `<strong>🏆 Paling Untung: Olah ${esc(rawItemName)} jadi ${esc(mfgItemName)} sendiri!</strong><br>
-           Lebih untung <strong class="num">${fmtSignedEmas(diff12500, 1)}</strong> per ${fmtInt(s.threshold)} energi dibanding jual ${esc(rawItemName)} langsung.`
-        : `<strong>🏆 Paling Untung: Jual ${esc(rawItemName)} langsung di Pasar Global!</strong><br>
-           Saat ini jual langsung lebih tinggi hasilnya daripada diolah jadi ${esc(mfgItemName)}.`;
-
-    const myListings = state.globalMarketMine.filter(
-      (o) => !o.cancelledAt && !o.expiredAt && !o.expired && Core.toNum(o.remaining ?? o.quantity, 0) > 0
-    );
-
-    const uRaw = s.rawUpgrade;
-    const upSt = s.rawUpgradeStatus;
-    const adv = s.advisor;
-    const nextTr = s.nextTrainChoice;
-    const trEndClock = s.activeTraining ? formatWibClock(s.activeTraining.endsAtMs) : 'SEKARANG (belum latihan!)';
-
-    const fmtEtaHours = (h) => {
-      if (!Number.isFinite(h)) return '—';
-      if (h <= 0) return 'SIAP SEKARANG';
-      if (h < 24) return `~${Math.max(1, Math.round(h))} jam lagi`;
-      return `~${fmtDec(h / 24, 1)} hari lagi`;
-    };
-
-    const ironLockNote =
-      upSt && state.includeFactoryUpgrade && (upSt.stage === 'READY' || upSt.stage === 'IMMINENT' || upSt.stage === 'BUILDING')
-        ? upSt.burnStockShortfall > 0
-          ? `<br>• <strong>Bahan bakar upgrade Lv ${upSt.nextLevel}:</strong> sisakan <strong>${fmtInt(upSt.burnRawUnits)} ${esc(rawItemName)}</strong> di gudang pabrik (sekarang ada ${fmtInt(upSt.warehouseStock)}, kurang <strong class="neg">${fmtInt(upSt.burnStockShortfall)}</strong> — jangan jual/rakit habis!).`
-          : `<br>• <strong>Bahan bakar upgrade Lv ${upSt.nextLevel}:</strong> gudang punya <strong>${fmtInt(upSt.warehouseStock)} ${esc(rawItemName)}</strong> (✓ cukup untuk bakar ${fmtInt(upSt.burnRawUnits)}, jangan dijual/dirakit sampai di bawah ${fmtInt(upSt.burnRawUnits)}!).`
-        : '';
-
-    const undercutWarn =
-      adv.activeListingsUndercutGold > 0.5
-        ? `<br>• <strong>⚠️ Dagangan nyangkut:</strong> ada <strong>${fmtInt(adv.activeListingsUndercutGold)} Emas</strong> jualanmu di Pasar Global yang <em>kalah harga</em> — turunkan ke <strong>${fmtEmas(adv.advisedMfgPrice)}</strong> / <strong>${fmtEmas(adv.advisedRawPrice)}</strong> biar cair.`
-        : '';
-
-    const obligationBreakdown =
-      adv.upgradeReserveGold > 0
-        ? `Latihan ${fmtInt(adv.nextTrainCostGold)} + Upgrade Pabrik ${fmtInt(adv.upgradeReserveGold)}`
-        : `Latihan ${esc(nextTr.label)} ${nextTr.nextLv}`;
-
-    let advCls = 'ok';
-    let advTitle = '💎 Kas & Aset Sangat Sehat — Bebas Kejar Margin Maksimal';
-    let advBody = '';
-    if (adv.mode === 'URGENT') {
-      advCls = 'bad';
-      advTitle = adv.isTrainingActive
-        ? `🚨 DARURAT: Latihan selesai ${trEndClock}, Emas tunai kurang ${fmtInt(adv.trainShortfallCeil)} Emas!`
-        : `🚨 DARURAT: Kamu sedang TIDAK latihan! Emas tunai kurang ${fmtInt(adv.trainShortfallCeil)} Emas!`;
-      advBody = `<strong>Prioritas #1: cairkan ${fmtInt(adv.trainShortfallCeil)} Emas SEKARANG agar latihan tidak putus!</strong><br>
-        ${
-          adv.activeListingsGoldAtBest >= adv.trainShortfall
-            ? `• Dagangan termurahmu (${fmtInt(adv.activeListingsGoldAtBest)} Emas) sudah cukup, tapi waktunya mepet — potong −0,01 ke <strong>${fmtEmas(adv.advisedMfgPrice)}</strong> (${fmtInt(adv.trainMfgUnitsNeeded)} ${esc(mfgItemName)}, margin ${fmtDec(adv.advisedMfgMarginPct, 1)}%) biar cair instan.<br>`
-            : `• Jual cepat <strong>${fmtInt(adv.trainMfgUnitsNeeded)} ${esc(mfgItemName)}</strong> di <strong>${fmtEmas(adv.advisedMfgPrice)}</strong> (margin ${fmtDec(adv.advisedMfgMarginPct, 1)}%) atau <strong>${fmtInt(adv.trainRawUnitsNeeded)} ${esc(rawItemName)}</strong> @ <strong>${fmtEmas(adv.advisedRawPrice)}</strong>.<br>`
-        }
-        ${
-          adv.canCoverWithEuc
-            ? `• <strong>Opsi tercepat (instan):</strong> tukar <strong>${fmtInt(adv.eucNeededForShortfall)} ${esc(tx.currencyCode)}</strong> di Valas (saldomu ${fmtInt(adv.localBalance)} ${esc(tx.currencyCode)} ≈ ${fmtInt(adv.localGoldEq)} Emas).<br>`
-            : ''
-        }
-        • Belanja Minuman Energi: <strong>0 Emas</strong> dulu.${undercutWarn}${ironLockNote}`;
-    } else if (adv.mode === 'PREPARE') {
-      advCls = adv.listingsCoverAllObligations ? 'info' : 'warn';
-      advTitle = adv.listingsCoverAllObligations
-        ? `✅ Dagangan Aktif (${fmtInt(adv.activeListingsGoldAtBest)} Emas) Cukup Tutup ${adv.upgradeReserveGold > 0 ? 'Latihan + Upgrade Pabrik!' : 'Latihan!'}`
-        : `⚡ Siapkan ${fmtInt(adv.goldShortfallCeil)} Emas (${adv.upgradeReserveGold > 0 ? 'Latihan + Upgrade Pabrik' : `sebelum ${trEndClock}`})`;
-      const listingNote = adv.listingsCoverAllObligations
-        ? `<strong>Tidak perlu banting harga &amp; tidak perlu pasang jualan baru!</strong> Total aset likuidmu (<strong>${fmtInt(adv.totalLiquidAssetsGold)} Emas</strong> = tunai ${fmtInt(adv.goldNow)} + dagangan termurah ${fmtInt(adv.activeListingsGoldAtBest)}) sudah menutup seluruh kewajiban (<strong>${fmtInt(adv.totalRequiredGold)} Emas</strong>: ${obligationBreakdown}). Cukup pantau dagangan jangan sampai kalah harga — butuh laku <strong>${fmtInt(adv.trainMfgUnitsNeeded)} ${esc(mfgItemName)}</strong>${adv.estTrainMfgSellMinutes > 0 ? ` (~${adv.estTrainMfgSellMinutes} mnt)` : ''} untuk latihan jam ${trEndClock}${adv.upgradeReserveGold > 0 ? `, dan total <strong>${fmtInt(adv.mfgUnitsNeeded)} ${esc(mfgItemName)}</strong> agar dana upgrade pabrik Lv ${upSt?.nextLevel || ''} juga langsung lunas` : ''}!`
-        : adv.listingsCoverTrain
-        ? `✅ Dagangan termurahmu (${fmtInt(adv.activeListingsGoldAtBest)} Emas) sudah aman menutup latihan jam ${trEndClock} (${fmtInt(adv.nextTrainCostGold)} Emas), tapi untuk sekalian menutup <strong>Upgrade Pabrik (${fmtInt(adv.upgradeReserveGold)} Emas)</strong> masih perlu tambah jualan senilai <strong>${fmtInt(adv.assetGapAfterBestListingsCeil)} Emas</strong> (~<strong>${fmtInt(adv.extraMfgToList)} ${esc(mfgItemName)}</strong> @ <strong>${fmtEmas(adv.advisedMfgPrice)}</strong>).`
-        : `Pasang jualan di harga termurah pasar: <strong>${fmtEmas(adv.advisedMfgPrice)}</strong> (tambahan <strong>${fmtInt(adv.extraMfgToList)} ${esc(mfgItemName)}</strong>) atau <strong>${fmtEmas(adv.advisedRawPrice)}</strong> (${fmtInt(adv.extraRawToList)} ${esc(rawItemName)}) untuk menutup total kewajiban ${fmtInt(adv.totalRequiredGold)} Emas.`;
-      advBody = `${listingNote}<br>
-        • <strong>Belanja Minuman Energi tunai sekarang:</strong> <strong>0 Emas</strong> (stok ${fmtInt(adv.energyDrinks)} kaleng = ${fmtDec(adv.drinksRunwayDays, 1)} hari).${
-          adv.projectedEdSpendGoldFloor > 0
-            ? ` <em>Setelah dagangan aktif laku &amp; kewajiban terbayar, sisa aman untuk Minuman Energi ≈ <strong class="pos">${fmtInt(adv.projectedEdSpendGoldFloor)} Emas</strong> (${fmtInt(adv.projectedEdBuyCount)} kaleng).</em>`
-            : ''
-        }${
-          adv.canCoverWithEuc
-            ? `<br>• <strong>Ban serep Valas:</strong> ${fmtInt(adv.localBalance)} ${esc(tx.currencyCode)} (≈ ${fmtInt(adv.localGoldEq)} Emas) kalau mepet jam ${trEndClock}.`
-            : ''
-        }${undercutWarn}${ironLockNote}`;
-    } else if (adv.mode === 'UPGRADE_DUE') {
-      advCls = adv.upgradeIsReady ? 'bad' : adv.listingsCoverAllObligations ? 'info' : 'warn';
-      advTitle = adv.upgradeIsReady
-        ? `🏭 EXP Pabrik Besi 100% SIAP UPGRADE — Kurang ${fmtInt(adv.goldShortfallCeil)} Emas Tunai!`
-        : `🏭 Tabung Dana Upgrade Pabrik Lv ${upSt?.nextLevel || ''} — Kurang ${fmtInt(adv.goldShortfallCeil)} Emas Tunai`;
-      const upListingNote = adv.listingsCoverAllObligations
-        ? `Dana latihan (${fmtInt(adv.nextTrainCostGold)} Emas) sudah aman tunai, dan <strong>dagangan termurahmu (${fmtInt(adv.activeListingsGoldAtBest)} Emas) sudah cukup</strong> menutup kewajiban upgrade pabrik (${fmtInt(adv.upgradeReserveGold)} Emas)! Tidak perlu jual baru — tunggu cair ${fmtInt(adv.mfgUnitsNeeded)} ${esc(mfgItemName)} lagi${adv.estMfgSellMinutes > 0 ? ` (~${adv.estMfgSellMinutes} mnt di laju pasar)` : ''}.`
-        : `Dana latihan (${fmtInt(adv.nextTrainCostGold)} Emas) sudah aman tunai. Masih perlu pasang jualan tambahan <strong>${fmtInt(adv.extraMfgToList)} ${esc(mfgItemName)}</strong> @ <strong>${fmtEmas(adv.advisedMfgPrice)}</strong> (atau <strong>${fmtInt(adv.extraRawToList)} ${esc(rawItemName)}</strong> @ <strong>${fmtEmas(adv.advisedRawPrice)}</strong>) untuk menutup kekurangan <strong>${fmtInt(adv.assetGapAfterBestListingsCeil)} Emas</strong>.`;
-      advBody = `${upListingNote}<br>
-        • <strong>Belanja Minuman Energi tunai sekarang:</strong> <strong>0 Emas</strong> (kunci dana untuk upgrade pabrik Lv ${upSt?.nextLevel || ''}!${
-          adv.projectedEdSpendGoldFloor > 0
-            ? ` Sisa proyeksi setelah dagangan laku: <strong class="pos">+${fmtInt(adv.projectedEdSpendGoldFloor)} Emas</strong> / ${fmtInt(adv.projectedEdBuyCount)} kaleng.`
-            : ''
-        })${undercutWarn}${ironLockNote}`;
-    } else if (adv.mode === 'RESTOCK_ED') {
-      advCls = 'info';
-      advTitle = `🛡️ Dana ${adv.upgradeReserveGold > 0 ? 'Latihan & Upgrade Pabrik' : 'Latihan'} Aman — Isi Stok Minuman Energi`;
-      advBody = `Semua kewajiban tunai (<strong>${fmtInt(adv.totalRequiredGold)} Emas</strong>: ${obligationBreakdown}) sudah aman di dompet, tapi stok Minuman Energi tinggal <strong>${fmtInt(adv.energyDrinks)} kaleng</strong>.<br>
-        • Jual di harga termurah pasar (<strong>${fmtEmas(adv.advisedMfgPrice)}</strong> / <strong>${fmtEmas(adv.advisedRawPrice)}</strong>) supaya cepat cair.<br>
-        • <strong>Batas aman belanja Minuman Energi tunai:</strong> maks <strong>${fmtInt(adv.safeEdSpendGoldFloor)} Emas</strong> (${fmtInt(adv.safeEdBuyCount)} kaleng)${
-          adv.activeListingsGoldAtBest > 10
-            ? ` · proyeksi +dagangan aktif: <strong>${fmtInt(adv.projectedEdSpendGoldFloor)} Emas</strong>`
-            : ''
-        }.${undercutWarn}${ironLockNote}`;
-    } else {
-      advCls = 'ok';
-      advTitle = `💎 Arus Kas Sangat Sehat — Santai Kejar Margin Maksimal`;
-      advBody = `Emas tunai (<strong>${fmtInt(adv.goldNow)} Emas</strong>) sudah menutup seluruh kewajiban (<strong>${fmtInt(adv.totalRequiredGold)} Emas</strong>: ${obligationBreakdown}) dan stok Minuman Energi melimpah (<strong>${fmtInt(adv.energyDrinks)} kaleng</strong> = ${fmtDec(adv.drinksRunwayDays, 1)} hari).<br>
-        • Tidak perlu banting harga! Boleh antre di <strong>${fmtEmas(adv.advisedMfgPrice)}</strong> (${esc(mfgItemName)}) / <strong>${fmtEmas(adv.advisedRawPrice)}</strong> (${esc(rawItemName)}) untuk margin penuh.<br>
-        • <strong>Batas aman belanja Minuman Energi tunai:</strong> maks <strong>${fmtInt(adv.safeEdSpendGoldFloor)} Emas</strong> (${fmtInt(adv.safeEdBuyCount)} kaleng)${
-          adv.activeListingsGoldAtBest > 10
-            ? ` · setelah dagangan cair (${fmtInt(adv.activeListingsGoldAtBest)} Emas): <strong>${fmtInt(adv.projectedEdSpendGoldFloor)} Emas</strong>`
-            : ''
-        }.${undercutWarn}${ironLockNote}`;
+    const options = [['auto', 'Ikuti jadwal'], ...Object.entries(s.trainOptions).map(([key, t]) => [key, `${t.label} Lv ${t.nextLv}`])];
+    const routes = [];
+    if (s.rawRate && bestPrimary !== 'UNKNOWN') routes.push([rawName, raw, 'RAW_DIRECT']);
+    if (s.chainCompatible && bestPrimary !== 'UNKNOWN') routes.push([product, integrated, 'INTEGRATED']);
+    const prices = routes.map(([name, r, key]) => {
+      const profit = r.marketPrice > 0 ? r.profitPer1E * 1000 : NaN;
+      return `<tr><td class="${bestPrimary === key ? 'selected' : ''}">${esc(name)}</td>
+        <td class="r">${fmtDec(r.marketPrice || NaN)}</td><td class="r">${fmtDec(r.rec.breakEven)}</td>
+        <td class="r ${profit < 0 ? 'neg' : profit > 0 ? 'pos' : ''}">${fmtDec(profit)}</td></tr>`;
+    }).join('');
+    function queueRow(name, q) {
+      return `<tr><td>${esc(name)}</td><td class="r">${fmtInt(q.front)}</td>
+        <td class="r">${fmtInt(q.units24h || NaN)}</td><td class="r">${fmtWaitHrs(q.hours)}</td></tr>
+        ${q.mine.map(o => `<tr><td colspan="4" class="tiny">Milikmu di ${fmtEmas(o.price)} · ${fmtInt(o.ahead)} unit di depan · ${fmtWaitHrs(o.hours)}</td></tr>`).join('')}`;
     }
-
-    const factoryExpStripHtml = upSt
-      ? `<div style="padding:8px 9px;border-radius:10px;background:rgba(10,16,28,0.72);border:1px solid ${
-          upSt.stage === 'READY'
-            ? 'rgba(239,68,68,0.48)'
-            : upSt.stage === 'IMMINENT'
-            ? 'rgba(245,158,11,0.45)'
-            : 'rgba(148,163,184,0.16)'
-        };margin-bottom:8px;">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:5px;">
-            <span style="font-size:11.5px;font-weight:700;color:#f1f5f9;">🏭 ${esc(upSt.companyName)} (Lv ${upSt.level} → ${upSt.nextLevel})</span>
-            <span class="badge ${upSt.stage === 'READY' ? 'bad' : upSt.stage === 'IMMINENT' ? 'warn' : upSt.stage === 'BUILDING' ? 'info' : ''}" style="font-size:10.5px;padding:2px 7px;">EXP ${fmtDec(Math.min(100, upSt.expPct), 1)}% · ${esc(fmtEtaHours(upSt.hoursToFull))}</span>
-          </div>
-          <div class="bar-track" style="height:6px;margin-bottom:5px;">
-            <div class="bar-fill ${upSt.expPct >= 85 ? 'over' : ''}" style="width:${Math.min(100, upSt.expPct).toFixed(1)}%"></div>
-          </div>
-          <div class="tiny num" style="margin-bottom:6px;line-height:1.45;">
-            EXP <strong>${fmtInt(upSt.expCurrent)} / ${fmtInt(upSt.expNeed)}</strong>${upSt.expRemaining > 0 ? ` (kurang ${fmtInt(upSt.expRemaining)})` : ' (PENUH!)'} · Wajib: <strong class="gold">${fmtInt(upSt.goldCost)} Emas</strong> + bakar <strong>${fmtInt(upSt.burnRawUnits)} ${esc(rawItemName)}</strong>
-            (${upSt.burnStockShortfall === 0 ? `<span class="pos">gudang ${fmtInt(upSt.warehouseStock)} ✓</span>` : `<span class="neg">gudang ${fmtInt(upSt.warehouseStock)}, kurang ${fmtInt(upSt.burnStockShortfall)}</span>`})
-          </div>
-          <label class="toggle-line" style="cursor:pointer;padding:5px 8px;font-size:11.5px;">
-            <span>Cadangkan dana upgrade pabrik besi di saran keuangan</span>
-            <input id="chk-inc-upgrade" type="checkbox" ${state.includeFactoryUpgrade ? 'checked' : ''}>
-          </label>
-        </div>`
-      : '';
-
-    return `
-      <div class="card">
-        <div class="card-hd">
-          <span class="card-title">🧭 Penasihat Harga, Aset &amp; Kewajiban</span>
-          <span class="badge ${advCls}">${esc(adv.pricingStyle)}</span>
-        </div>
-        <div class="row" style="margin-bottom:8px;">
-          <div class="field">
-            <label for="sel-next-train">Target Latihan Berikutnya (Wajib Lanjut)</label>
-            <select id="sel-next-train">
-              <option value="auto" ${state.nextTrainTargetStat === 'auto' ? 'selected' : ''}>Otomatis · Jadwal Tidur (${esc(nextTr.label)} Lv ${nextTr.nextLv} · ${fmtInt(nextTr.costGold)} Emas)</option>
-              <option value="economy" ${state.nextTrainTargetStat === 'economy' ? 'selected' : ''}>Ekonomi Lv ${s.trainOptions.economy.nextLv} (${fmtInt(s.trainOptions.economy.costGold)} Emas)</option>
-              <option value="education" ${state.nextTrainTargetStat === 'education' ? 'selected' : ''}>Pendidikan Lv ${s.trainOptions.education.nextLv} (${fmtInt(s.trainOptions.education.costGold)} Emas)</option>
-              <option value="strength" ${state.nextTrainTargetStat === 'strength' ? 'selected' : ''}>Kekuatan Lv ${s.trainOptions.strength.nextLv} (${fmtInt(s.trainOptions.strength.costGold)} Emas)</option>
-            </select>
-          </div>
-        </div>
-        <div class="kpi-grid cols-2" style="margin-bottom:8px;">
-          <div class="kpi">
-            <div class="kpi-label">Emas Tunai / Kewajiban</div>
-            <div class="kpi-val num ${adv.goldShortfall > 0 ? 'warn-txt' : 'pos'}">${fmtInt(adv.goldNow)} / ${fmtInt(adv.totalRequiredGold)}</div>
-            <div class="kpi-sub">${esc(obligationBreakdown)}</div>
-          </div>
-          <div class="kpi">
-            <div class="kpi-label">Dagangan Pasar Global (${adv.activeListingsCount})</div>
-            <div class="kpi-val num ${adv.activeListingsTotalGold > 0 ? 'gold' : ''}">${fmtInt(adv.activeListingsTotalGold)} Emas</div>
-            <div class="kpi-sub">${
-              adv.activeListingsUndercutGold > 0.5
-                ? `⚠️ ${fmtInt(adv.activeListingsUndercutGold)} kalah harga`
-                : adv.activeListingsGoldAtBest > 0
-                ? '✓ Semua di harga termurah'
-                : 'Belum ada jualan aktif'
-            }</div>
-          </div>
-          <div class="kpi">
-            <div class="kpi-label">Cadangan ${esc(tx.currencyCode)} (Valas)</div>
-            <div class="kpi-val num sky">${fmtInt(adv.localBalance)}</div>
-            <div class="kpi-sub">${adv.localGoldEq > 0 ? `≈ ${fmtInt(adv.localGoldEq)} Emas ban serep` : 'Cadangan lokal'}</div>
-          </div>
-          <div class="kpi">
-            <div class="kpi-label">Stok Minuman Energi</div>
-            <div class="kpi-val num ${adv.drinksRunwayDays >= 0.8 ? 'pos' : 'warn-txt'}">${fmtInt(adv.energyDrinks)}</div>
-            <div class="kpi-sub">Cukup ~${fmtDec(adv.drinksRunwayDays, 1)} hari kerja</div>
-          </div>
-        </div>
-        ${factoryExpStripHtml}
-        <div class="kpi-grid cols-2" style="margin-bottom:8px;">
-          <div class="kpi">
-            <div class="kpi-label">Saran Jual ${esc(mfgItemName)} Sekarang</div>
-            <div class="kpi-val num gold">${fmtEmas(adv.advisedMfgPrice)}</div>
-            <div class="kpi-sub">Margin ${fmtDec(adv.advisedMfgMarginPct, 1)}%${adv.extraMfgToList > 0 ? ` · Tambah ${fmtInt(adv.extraMfgToList)} unit` : adv.listingsCoverAllObligations && adv.goldShortfall > 0 ? ' · Dagangan cukup ✓' : ''}</div>
-          </div>
-          <div class="kpi">
-            <div class="kpi-label">Saran Jual ${esc(rawItemName)} Sekarang</div>
-            <div class="kpi-val num gold">${fmtEmas(adv.advisedRawPrice)}</div>
-            <div class="kpi-sub">Margin ${fmtDec(adv.advisedRawMarginPct, 1)}%${adv.extraRawToList > 0 ? ` · Tambah ${fmtInt(adv.extraRawToList)} unit` : ''}</div>
-          </div>
-        </div>
-        <div class="callout ${advCls === 'warn' ? '' : advCls}">
-          <strong>${advTitle}</strong><br>
-          ${advBody}
-        </div>
+    return `<div class="card">
+        <div class="eyebrow">Pasar global</div>
+        <div class="lead">${esc(title)}</div><div>${esc(reason)}</div>
+        ${prices ? `<table><thead><tr><th>Produk</th><th class="r">Harga</th><th class="r">Impas</th><th class="r">Laba / 1.000 E</th></tr></thead>
+          <tbody>${prices}</tbody></table>
+          <div class="tiny">Dalam emas, pada efisiensi penuh. Sudah termasuk energi ${fmtDec(state.edCostGold)} per unit dan pajak.</div>` : ''}
       </div>
-
-      ${renderTrainingSleepCard(s)}
-
-      <div class="callout ok">${headline}</div>
-
       <div class="card">
-        <div class="card-hd">
-          <span class="card-title">Harga Pasar Global &amp; Pajak Negara Sekarang</span>
-          <span class="badge ${tx.sellerIsWto ? 'ok' : ''}">${esc(tx.stateName)}${tx.sellerIsWto ? ' · WTO' : ''}</span>
+        <div class="card-hd"><strong>Pajak · ${esc(tx.stateName)}</strong>
+          <span>Impor <strong class="gold">${tx.effectiveImportTaxRate == null ? 'belum tersedia' : fmtPct(tx.effectiveImportTaxRate, 2)}</strong></span>
         </div>
-        <div class="kpi-grid cols-2" style="margin-bottom:8px;">
-          <div class="kpi">
-            <div class="kpi-label">Termurah ${esc(rawItemName)}</div>
-            <div class="kpi-val num gold">${fmtEmas(s.rawPriceGold)}</div>
-            <div class="kpi-sub">Rata-rata 24 jam: ${fmtEmas(s.rawBook.avg24h, 3)}</div>
-          </div>
-          <div class="kpi">
-            <div class="kpi-label">Termurah ${esc(mfgItemName)}</div>
-            <div class="kpi-val num gold">${fmtEmas(s.mfgPriceGold)}</div>
-            <div class="kpi-sub">Rata-rata 24 jam: ${fmtEmas(s.mfgBook.avg24h, 2)}</div>
-          </div>
-        </div>
-        <div class="tiny" style="margin-bottom:8px;">
-          Pajak negara saat ini: Produksi <strong>${fmtPct(tx.prodTaxRate, 1)}</strong> · Ekspor Pasar Global <strong>${fmtPct(tx.effectiveExportTaxRate, 1)}</strong> · Impor <strong>${fmtPct(tx.effectiveImportTaxRate, 1)}</strong>
-        </div>
-        <div class="row" style="margin-bottom:7px;">
-          <div class="field">
-            <label for="inp-ed-cost">Modal 1 Minuman Energi (Emas)</label>
-            <input id="inp-ed-cost" type="number" min="0" step="0.01" value="${esc(state.edCostGold)}">
-          </div>
-          <div class="field">
-            <label for="inp-margin">Target Margin Untung (%)</label>
-            <input id="inp-margin" type="number" min="0" max="90" step="5" value="${esc(state.targetPct)}">
-          </div>
-        </div>
-        <label class="toggle-line" style="cursor:pointer;">
-          <span>Pembeli sesama anggota <strong>WTO</strong> (bebas pajak ekspor 0%)</span>
-          <input id="chk-wto-buyer" type="checkbox" ${state.assumeWtoBuyer ? 'checked' : ''}>
-        </label>
+        <div class="tiny">Ekspor ${fmtPct(tx.displayExport, 2)} · Produksi bahan ${fmtPct(tx.displayProduction, 2)} · Tarif impor mengikuti kewarganegaraan.</div>
       </div>
-
-      ${renderMarketQueueCard(s)}
-
       <div class="card">
-        <div class="card-hd">
-          <span class="card-title">Pilihan 1: Jual ${esc(rawItemName)} Langsung</span>
-          <span class="badge ${ec.raw.profitPer1E >= 0 ? 'ok' : 'bad'} num">Margin ${fmtDec(ec.raw.marginPct, 1)}%</span>
-        </div>
-        <div class="kpi-grid">
-          <div class="kpi">
-            <div class="kpi-label">Modal / Unit</div>
-            <div class="kpi-val num">${fmtDec(ec.raw.hppPerUnit, 3)}</div>
-            <div class="kpi-sub">Emas (Minuman Energi)</div>
-          </div>
-          <div class="kpi">
-            <div class="kpi-label">Untung / ${fmtInt(s.threshold)} E</div>
-            <div class="kpi-val num ${ec.raw.profitPer1E >= 0 ? 'pos' : 'neg'}">${fmtSignedEmas(ec.raw.profitPer1E * s.threshold, 0)}</div>
-            <div class="kpi-sub">Balik modal ${fmtSignedPctVal(ec.raw.roiPct, 0)}</div>
-          </div>
-          <div class="kpi">
-            <div class="kpi-label">Saran Harga Jual</div>
-            <div class="kpi-val num gold">${fmtEmas(ec.raw.rec.recommended)}</div>
-            <div class="kpi-sub">Minimal impas ${fmtEmas(ec.raw.rec.breakEven)}</div>
-          </div>
-        </div>
-        <div class="tiny" style="margin-top:7px;">${esc(ec.raw.rec.strategyNote)}</div>
+        <strong>Antrean pasar</strong>
+        <table><thead><tr><th>Produk</th><th class="r">Unit terdepan</th><th class="r">Terjual 24 j</th><th class="r">Waktu</th></tr></thead>
+          <tbody>${s.rawRate ? queueRow(rawName, s.rawQueue) : ''}${s.mfgRate ? queueRow(product, s.mfgQueue) : ''}</tbody></table>
+        <div class="tiny">Waktu untuk menyerap stok termurah dari negaramu, berdasarkan volume global 24 jam. Urutan mengikuti harga setelah pajak dan pembebasan per penawaran.</div>
       </div>
-
-      <div class="card">
-        <div class="card-hd">
-          <span class="card-title">Pilihan 2: Olah Besi → Jual ${esc(mfgItemName)}</span>
-          <span class="badge ${ec.integrated.profitPer1E >= 0 ? 'ok' : 'bad'} num">Margin ${fmtDec(ec.integrated.marginPct, 1)}%</span>
-        </div>
-        <div class="kpi-grid">
-          <div class="kpi">
-            <div class="kpi-label">Modal / ${esc(mfgItemName)}</div>
-            <div class="kpi-val num">${fmtDec(ec.integrated.hppPerUnit, 2)}</div>
-            <div class="kpi-sub">Pakai ${fmtDec(ec.integrated.totalEnergyPerMfg, 2)} minuman</div>
-          </div>
-          <div class="kpi">
-            <div class="kpi-label">Untung / ${fmtInt(s.threshold)} E</div>
-            <div class="kpi-val num ${ec.integrated.profitPer1E >= 0 ? 'pos' : 'neg'}">${fmtSignedEmas(ec.integrated.profitPer1E * s.threshold, 0)}</div>
-            <div class="kpi-sub">${fmtSignedEmas(ec.integrated.profitPerUnit, 2)} / unit</div>
-          </div>
-          <div class="kpi">
-            <div class="kpi-label">Saran Harga Jual</div>
-            <div class="kpi-val num gold">${fmtEmas(ec.integrated.rec.recommended)}</div>
-            <div class="kpi-sub">Minimal impas ${fmtEmas(ec.integrated.rec.breakEven)}</div>
-          </div>
-        </div>
-        <div class="tiny" style="margin-top:7px;">${esc(ec.integrated.rec.strategyNote)}</div>
-      </div>
-
-      <details class="fold">
-        <summary>Lihat Opsi Lain (Beli Besi di Pasar, Jualan Aktifmu &amp; Bank Dunia)</summary>
-        <div class="strat-box" style="margin-bottom:8px;">
-          <strong>Beli ${esc(rawItemName)} di Pasar (${fmtEmas(s.rawPriceGold)}) → Rakit jadi ${esc(mfgItemName)}</strong>
-          <div class="tiny num" style="margin-top:3px;">
-            Total modal bahan + minuman: <strong>${fmtEmas(ec.marketCraft.hppPerUnit, 3)}</strong> / unit ·
-            Untung bersih: <strong class="${ec.marketCraft.profitPerUnit >= 0 ? 'pos' : 'neg'}">${fmtSignedEmas(ec.marketCraft.profitPerUnit, 3)} / unit</strong> (Margin ${fmtDec(ec.marketCraft.marginPct, 1)}%, atau <strong class="pos">${fmtSignedEmas(ec.marketCraft.profitPer1E * s.energyMax, 1)}</strong> per 1× kerja penuh).
-          </div>
-        </div>
-
-        <div class="tiny" style="margin-bottom:8px;">
-          <strong>Harga Beli Bank Dunia (${esc(rawItemName)}):</strong> ${fmtEmas(ec.raw.buybackPrice, 4)}/unit (sisa anggaran Bank Dunia hari ini: ${fmtEmas(state.bankBuyback.remainingBudgetGold, 0)}).
-          ${
-            ec.raw.localGoldEq > 0
-              ? `<br><strong>Pasar Lokal (${esc(tx.currencyCode)} → Valas):</strong> setara ${fmtEmas(ec.raw.localGoldEq, 4)} bersih/unit.`
-              : ''
-          }
-        </div>
-
-        ${
-          myListings.length
-            ? `<div class="tiny" style="margin-bottom:4px;"><strong>Barang yang Sedang Kamu Jual di Pasar Global:</strong></div>
-               <div style="display:flex;flex-direction:column;gap:5px;margin-bottom:8px;">
-                 ${myListings
-                   .map((o) => {
-                     const qty = Core.toNum(o.remaining ?? o.quantity, 0);
-                     const price = Core.centiToGold(o.pricePerUnit, 0);
-                     const key = o.slotKey || `${String(o.itemType || '').toUpperCase()}:${String(o.tier || 'T1').toUpperCase()}`;
-                     const best = state.globalBook[key]?.bestAsk || 0;
-                     const diff = best > 0 ? price - best : 0;
-                     const hppRef = key === s.rawSlotKey ? ec.raw.hppPerUnit : key === s.mfgSlotKey ? ec.integrated.hppPerUnit : 0;
-                     const net = Core.calcGlobalSellProceeds(qty, price, tx.effectiveExportTaxRate).netGold;
-                     const prof = hppRef > 0 ? net - hppRef * qty : 0;
-                     const mgn = hppRef > 0 ? Core.calcMarginPct(prof, net) : 0;
-                     return `<div class="toggle-line">
-                       <div class="num">
-                         <strong>${esc(Core.itemDisplayName(o.itemType, o.tier))} ×${fmtInt(qty)}</strong> @ <span class="gold">${fmtEmas(price)}</span>
-                         ${hppRef > 0 ? `<div class="tiny">Jika laku: untung <strong class="pos">${fmtSignedEmas(prof, 1)}</strong> (Margin ${fmtDec(mgn, 1)}%)</div>` : ''}
-                       </div>
-                       ${diff <= 0.0001 ? '<span class="badge ok">Termurah ✓</span>' : `<span class="badge warn">Lebih mahal +${fmtDec(diff, 2)}</span>`}
-                     </div>`;
-                   })
-                   .join('')}
-               </div>`
-            : ''
-        }
-
-        ${
-          uRaw
-            ? `<div class="sep"></div>
-               <div class="tiny" style="margin-bottom:5px;"><strong>Hitung Balik Modal Upgrade ${esc(s.rawCompany?.name || 'Pabrik Besi')} (+1 Level):</strong></div>
-               <div class="row" style="margin-bottom:6px;">
-                 <div class="field"><label for="inp-up-raw-g">Biaya Emas (otomatis)</label><input id="inp-up-raw-g" type="number" min="0" placeholder="${fmtInt(s.effUpgradeRawGold)}" value="${state.upgradeRawGold !== null ? esc(state.upgradeRawGold) : ''}"></div>
-                 <div class="field"><label for="inp-up-raw-b">Bakar Besi (otomatis)</label><input id="inp-up-raw-b" type="number" min="0" placeholder="${fmtInt(s.effUpgradeRawBurn)}" value="${state.upgradeRawBurn !== null ? esc(state.upgradeRawBurn) : ''}"></div>
-               </div>
-               <div class="tiny num">
-                 Tambahan hasil: <strong class="pos">+${fmtInt(uRaw.extraUnitsPerDay)} ${esc(rawItemName)}/hari</strong> → balik modal dalam <strong>${Number.isFinite(uRaw.paybackDays) ? `${fmtDec(uRaw.paybackDays, 1)} hari` : '—'}</strong>.
-                 <br>Dampak latihan stat (per ${fmtInt(s.threshold)} energi): +1 Ekonomi = <strong>+${fmtDec(uRaw.gainPlus1EcoUnits, 0)}</strong> · +1 Pendidikan = <strong>+${fmtDec(uRaw.gainPlus1EduUnits, 0)}</strong> besi/hari.
-               </div>`
-            : ''
-        }
+      <details class="fold"><summary>Biaya, target harga dan pilihan pabrik</summary>
+        ${factoryPicker(s)}
+        <div class="row" style="margin-top:8px">${numberField('inp-ed-cost', 'Emas per energi', state.edCostGold, 0.01)}
+          ${numberField('inp-margin', 'Target margin (%)', state.targetPct)}</div>
+        ${routes.map(([name,r]) => pair(name + ' · modal / harga target', `${fmtDec(r.hppPerUnit, 4)} / ${fmtEmas(r.rec.targetPrice)}`)
+          + pair('Margin / ROI', r.marketPrice ? `${fmtDec(r.marginPct, 1)}% / ${fmtDec(r.roiPct, 1)}%` : '—')
+          + (r.localGoldEq ? pair('Harga lokal bersih', fmtEmas(r.localGoldEq, 4)) : '')).join('')}
+        ${s.rawRate && raw.buybackPrice ? pair('Pembelian bank per unit', fmtEmas(raw.buybackPrice, 4)) : ''}
+        ${s.mfgRate && s.rawReq.standardRawChain ? `<div class="sep"></div>
+          <strong>Jika bahan dibeli di pasar</strong>
+          ${pair(`${s.rawReq.unitsPerOutput} ${Core.itemDisplayName(s.rawReq.rawItem)} setelah pajak`, fmtEmas(marketCraft.marketRawBuyCost, 4))}
+          ${pair(`Laba per ${product}`, s.mfgPriceGold ? fmtSignedEmas(marketCraft.profitPerUnit, 4) : '—')}` : ''}
       </details>
-
-      ${renderWorkforceFoldHtml(s)}
-    `;
-  }
-
-  function renderWorkforceFoldHtml(s) {
-    const owned = state.companies.filter((c) => !state.me?.id || c.ownerId === state.me.id);
-    const chosenId =
-      state.selectedWorkforceCompanyId ||
-      (s.rawCompany && state.workforceByCompanyId[s.rawCompany.id] ? s.rawCompany.id : '') ||
-      state.activeCompanyPageId ||
-      s.rawCompany?.id ||
-      '';
-    const info = buildWorkforceSummaryForCompany(chosenId, s);
-    const compOpts = owned
-      .map(
-        (c) =>
-          `<option value="${esc(c.id)}" ${c.id === chosenId ? 'selected' : ''}>${esc(c.name)} (${esc(
-            Core.itemDisplayName(c.produces, c.tier)
-          )})</option>`
-      )
-      .join('');
-
-    if (!info) {
-      return `
-        <details class="fold">
-          <summary>👷 Analisis Untung/Rugi Pegawai Pabrik (7 Hari)</summary>
-          <div class="tiny">Klik <strong>↻ Perbarui</strong> atau buka halaman <code>/company</code> untuk memuat daftar pegawai pabrikmu.</div>
-        </details>`;
-    }
-
-    const { analysis, itemName, marketPrice } = info;
-    const cur = analysis.currency;
-    const wEmp = analysis.wageWorkers;
-    const sEmp = analysis.shareWorkers;
-    const empRows = analysis.rows
-      .filter((r) => r.mode !== 'OWNER')
-      .slice(0, 15)
-      .map((r) => {
-        const typeLbl =
-          r.mode === 'SHARE'
-            ? `Bagi hasil (${fmtInt(r.ownerNetUnits)} unit)`
-            : `Upah ${fmtDec(r.rateLocalPer10E, 2)} ${cur} · maks aman ${fmtDec(r.maxSafeWageLocalPer10E, 1)}`;
-        return `<tr>
-          <td>
-            <strong>${esc(r.name)}</strong>
-            <div class="tiny">${esc(typeLbl)}</div>
-          </td>
-          <td class="r num">
-            <strong class="${r.profitGold >= 0 ? 'pos' : 'neg'}">${fmtSignedEmas(r.profitGold, 1)}</strong>
-            <div class="tiny">${r.mode === 'SHARE' ? 'Biaya 0' : `Margin ${fmtDec(r.marginPct, 0)}%`}</div>
-          </td>
-        </tr>`;
-      })
-      .join('');
-
-    return `
-      <details class="fold">
-        <summary>👷 Analisis Untung/Rugi Pegawai (${analysis.windowDays} Hari · ${fmtSignedEmas(analysis.allEmployees.profitGold, 0)})</summary>
-        <div class="row" style="margin-bottom:8px;">
-          <div class="field">
-            <label for="sel-wf-comp">Pabrik</label>
-            <select id="sel-wf-comp">${compOpts}</select>
-          </div>
-          <div class="field">
-            <label for="sel-wf-fx">Kurs Upah (${esc(cur)} / Emas)</label>
-            <select id="sel-wf-fx">
-              <option value="fx_sell" ${state.wageFxMode === 'fx_sell' ? 'selected' : ''}>Valas (${fmtDec(state.localAndFx.bestSellGoldToLocal || state.localAndFx.bestLocalPerGold || 10, 2)})</option>
-              <option value="mint" ${state.wageFxMode === 'mint' ? 'selected' : ''}>Bank Dunia (${fmtDec(state.localAndFx.mintRate || 10, 0)})</option>
-              ${state.localAndFx.bestLocalPerGold > 0 ? `<option value="fx_buy" ${state.wageFxMode === 'fx_buy' ? 'selected' : ''}>Valas Beli (${fmtDec(state.localAndFx.bestLocalPerGold, 2)})</option>` : ''}
-            </select>
-          </div>
-        </div>
-        <div class="kpi-grid cols-2" style="margin-bottom:8px;">
-          <div class="kpi">
-            <div class="kpi-label">Pegawai Upah ${esc(cur)} (${wEmp.count})</div>
-            <div class="kpi-val num ${wEmp.profitGold >= 0 ? 'pos' : 'neg'}">${fmtSignedEmas(wEmp.profitGold, 0)}</div>
-            <div class="kpi-sub">Margin ${fmtDec(wEmp.marginPct, 1)}% · Gaji ${fmtInt(wEmp.wageLocal)} ${esc(cur)}</div>
-          </div>
-          <div class="kpi">
-            <div class="kpi-label">Pegawai Bagi Hasil (${sEmp.count})</div>
-            <div class="kpi-val num sky">${fmtSignedEmas(sEmp.profitGold, 0)}</div>
-            <div class="kpi-sub">Bagian kamu: ${fmtInt(sEmp.ownerNetUnits)} ${esc(itemName)}</div>
-          </div>
-        </div>
-        <div class="tiny" style="margin-bottom:6px;">
-          Basis harga ${esc(itemName)}: <strong>${fmtEmas(marketPrice)}</strong> · Di halaman <code>/company</code> analisis ini juga muncul langsung di setiap baris pegawai.
-        </div>
-        ${
-          empRows
-            ? `<table><thead><tr><th>Pegawai</th><th class="r">Untung Kamu (7h)</th></tr></thead><tbody>${empRows}</tbody></table>`
-            : `<div class="tiny">Belum ada aktivitas pegawai dalam 7 hari terakhir.</div>`
-        }
+      <details class="fold"><summary>Kas, latihan dan naik level</summary>
+        ${selectField('sel-next-train', 'Latihan berikutnya', options, state.nextTrainTargetStat)}
+        ${pair('Saldo emas', fmtEmas(s.liveGold))}
+        ${pair('Latihan ' + s.nextTrainChoice.label, fmtEmas(s.nextTrainChoice.costGold))}
+        <label class="toggle-line">Cadangkan biaya naik level pabrik<input id="chk-inc-upgrade" type="checkbox" ${state.includeFactoryUpgrade ? 'checked' : ''}></label>
+        ${pair('Cadangan pabrik', fmtEmas(a.reserve))}
+        ${pair(a.balance < 0 ? 'Kekurangan' : 'Sisa kas', fmtEmas(Math.abs(a.balance)), a.balance < 0 ? 'neg' : 'pos')}
+        ${pair('Minuman yang bisa dibeli', fmtInt(a.safeEdBuyCount))}
+        ${pair(`${a.count} penawaran aktif (belum cair)`, fmtEmas(a.listed))}
+        ${pair('Di harga terendah', fmtEmas(a.atBest))}
+        ${tx.currencyCode ? pair('Saldo lokal', `${fmtDec(s.localBalance)} ${tx.currencyCode}`) : ''}
       </details>`;
   }
 
-  // ---- TAB 3: SERANGAN ----
+  function renderWorkersTab(s) {
+    const companies = [...s.rawList, ...s.mfgList];
+    if (!companies.length) return '<div class="card">Belum ada data pabrik.</div>';
+    const id = companies.find(c => c.id === state.selectedWorkforceCompanyId)?.id || pageCompanyId() || companies[0].id;
+    const info = buildWorkforceSummaryForCompany(id, s);
+    const picker = `<div class="card row">
+      ${selectField('sel-wf-comp', 'Pabrik', companies.map(c => [c.id, c.name]), id)}
+      ${selectField('sel-wf-fx', 'Kurs upah', [['fx_sell','Jual emas'],['fx_buy','Beli emas'],['mint','Bank']], state.wageFxMode)}
+    </div>`;
+    if (!info) return picker + '<div class="card">Data pekerja belum tersedia. Buka perusahaan atau tekan Perbarui.</div>';
+    const a = info.analysis;
+    const rows = a.rows.filter(r => r.mode !== 'OWNER').sort((x, y) =>
+      (Number.isFinite(x.profitGold) ? x.profitGold : Infinity) - (Number.isFinite(y.profitGold) ? y.profitGold : Infinity));
+    return picker + `<div class="card">
+        <strong>${rows.length ? esc(workerSummary(a)) : 'Belum ada pekerja'}</strong>
+        <div class="tiny">${esc(workforceBasis(info))}</div>
+        <details><summary>Cara menghitung</summary>
+          <div class="tiny">Bagian perusahaan dinilai dengan harga jual termurah setelah pajak. Dikurangi upah yang dibayar dan biaya beli bahan termasuk impor. Batas gaji uang memakai hasil rata-rata per 10 energi, dibulatkan turun. Batas dasar memperhitungkan perkiraan bonus Ekonomi dari rata-rata bayaran dan tarif sekarang. Lembur atau perubahan tarif dapat menggeser hasil. Batas bagi hasil menunjukkan persentase bulat tertinggi yang masih menyisakan laba. Gaji uang dan bagi hasil merupakan pilihan terpisah. Pemilik dan baris tanpa data lengkap tidak masuk total.</div>
+        </details>
+      </div>
+      ${rows.map(r => {
+        const { status, limit, tone } = workerLabels(r, a.currency);
+        const payment = [r.wage > 0 && `${fmtDec(r.wage)} ${a.currency}`, r.shared > 0 && `${fmtInt(r.shared)} unit`].filter(Boolean).join(' + ');
+        return `<div class="worker-line">
+          <div><strong>${esc(r.name)}</strong><div class="tiny">${esc(payment || '—')}</div></div>
+          <div><strong class="${tone}">${esc(status)}</strong><div class="tiny">${esc(limit).split(" · ").join("<br>")}</div></div>
+        </div>`;
+      }).join('')}`;
+  }
+
   function renderCombatTab(s) {
     const c = s.combat;
     const regionName = s.combatRegion?.name || 'Lokasi Sekarang';
@@ -6707,7 +5282,7 @@
     return `
       <div class="card">
         <div class="card-hd">
-          <span class="card-title">Kekuatan Serangan Kamu Sekarang</span>
+          <span class="card-title">Kekuatan serangan</span>
           <span class="badge ok">Bonus ${fmtSignedPctVal(totalBonusPct, 0)}</span>
         </div>
         <div class="kpi-grid">
@@ -6776,7 +5351,6 @@
 
   // ---- TAB 4: TERJEMAH CHAT & DM + PENGATURAN LANJUTAN ----
   function renderChatTab(s) {
-    const ov = state.overrides;
     const langOptions = Core.TRANSLATE_LANGS.filter((l) => l.code !== 'id')
       .map((l) => `<option value="${esc(l.code)}" ${state.trBoxTarget === l.code ? 'selected' : ''}>${esc(l.name)}</option>`)
       .join('');
@@ -6784,9 +5358,9 @@
     const multiHtml = state.trBoxMulti
       ? `<div style="display:flex;flex-direction:column;gap:6px;margin-top:8px;">
           ${[
-            ['tr', '🇹🇷 Turki', state.trBoxMulti.tr],
-            ['es', '🇪🇸 Spanyol', state.trBoxMulti.es],
-            ['en', '🇬🇧 Inggris', state.trBoxMulti.en]
+            ['tr', 'Turki', state.trBoxMulti.tr],
+            ['es', 'Spanyol', state.trBoxMulti.es],
+            ['en', 'Inggris', state.trBoxMulti.en]
           ]
             .map(
               ([code, lbl, val]) => `<div class="strat-box">
@@ -6811,8 +5385,8 @@
           <span class="badge ${state.trUiHidden ? 'warn' : state.trAutoEnabled ? 'ok' : ''}">${state.trUiHidden ? 'Sedang Disembunyikan' : state.trAutoEnabled ? 'Aktif' : 'Manual'}</span>
         </div>
         <div class="toggle-line" style="margin-bottom:8px;">
-          <span>${state.trUiHidden ? 'Tampilan translate sedang <strong>disembunyikan</strong> (layar normal)' : 'Tampilan tombol &amp; bar translate sedang <strong>ditampilkan</strong>'}</span>
-          <button type="button" class="icon-btn primary" id="btn-toggle-tr-ui">${state.trUiHidden ? '🌐 Tampilkan Lagi' : '👁️ Sembunyikan'}</button>
+          <span>Tombol terjemah di halaman</span>
+          <button type="button" class="icon-btn primary" id="btn-toggle-tr-ui">${state.trUiHidden ? 'Tampilkan Lagi' : 'Sembunyikan'}</button>
         </div>
         <label class="toggle-line" style="cursor:pointer;margin-bottom:8px;">
           <span>Terjemahkan otomatis pesan bahasa asing ke <strong>Indonesia</strong></span>
@@ -6820,20 +5394,20 @@
         </label>
         <div class="row">
           <div class="field">
-            <label for="sel-tr-skip">Bahasa yang Tidak Perlu Diterjemahkan Otomatis</label>
+            <label for="sel-tr-skip">Lewati bahasa</label>
             <select id="sel-tr-skip">
-              <option value="id_en" ${state.trSkipMode === 'id_en' ? 'selected' : ''}>Indonesia &amp; Inggris (hanya terjemah Turki, Spanyol, Rusia, dll)</option>
+              <option value="id_en" ${state.trSkipMode === 'id_en' ? 'selected' : ''}>Indonesia dan Inggris</option>
               <option value="id_only" ${state.trSkipMode === 'id_only' ? 'selected' : ''}>Hanya Indonesia (terjemahkan Inggris juga)</option>
               <option value="none" ${state.trSkipMode === 'none' ? 'selected' : ''}>Terjemahkan semua bahasa selain Indonesia</option>
             </select>
           </div>
           <div class="field" style="flex:0 0 auto;justify-content:flex-end;">
             <label>&nbsp;</label>
-            <button type="button" class="icon-btn primary" id="btn-rescan-chat" style="height:32px;">↻ Scan Ulang</button>
+            <button type="button" class="icon-btn primary" id="btn-rescan-chat" style="height:32px;">↻ Pindai ulang</button>
           </div>
         </div>
         <div class="tiny" style="margin-top:8px;">
-          <strong>Shortcut cepat:</strong> <strong>Alt + T</strong> untuk menerjemahkan ketikan di Chat, DM, Komentar, atau Tulis Artikel (<code>/press/new</code>) · <strong>Alt + Shift + T</strong> untuk sembunyikan / munculkan lagi semua tampilan translate.
+          <strong>Alt + T</strong> untuk menerjemahkan ketikan · <strong>Alt + Shift + T</strong> untuk menampilkan atau menyembunyikan tombol.
         </div>
       </div>
 
@@ -6871,9 +5445,13 @@
         }
         ${multiHtml}
       </div>
+    `;
+  }
 
-      <details class="fold">
-        <summary>Pengaturan Panel &amp; Coba Ubah Angka Manual (Simulasi)</summary>
+  function renderSettings(s) {
+    const ov = state.overrides;
+    return `<div class="card">
+        <div class="card-hd"><strong>Pengaturan panel</strong><span class="tiny">v${VERSION}</span></div>
         <div class="row" style="margin-bottom:8px;">
           <div class="field">
             <label for="sel-refresh">Perbarui Data Otomatis</label>
@@ -6893,16 +5471,15 @@
             </div>
           </div>
         </div>
-        <div class="sep"></div>
+      </div><details class="fold"><summary>Simulasi harga dan kemampuan</summary>
         <div class="card-hd" style="margin-bottom:6px;">
           <span class="tiny">Kosongkan kotak di bawah untuk memakai data asli dari game.</span>
-          ${s.hasOverride ? `<button type="button" class="icon-btn primary" id="btn-reset-ov">Reset ke Asli</button>` : ''}
         </div>
         <div class="row" style="margin-bottom:6px;">
           <div class="field"><label>Pajak Prod (%)</label><input data-ov="productionTaxPct" type="number" step="0.1" placeholder="${fmtDec(s.taxes.prodTaxRate * 100, 1)}" value="${esc(ov.productionTaxPct)}"></div>
           <div class="field"><label>Pajak Ekspor (%)</label><input data-ov="exportTaxPct" type="number" step="0.1" placeholder="${fmtDec(s.taxes.rawExportTaxRate * 100, 1)}" value="${esc(ov.exportTaxPct)}"></div>
-          <div class="field"><label>Harga Besi</label><input data-ov="rawPriceGold" type="number" step="0.01" placeholder="${fmtDec(s.rawBook.bestAsk, 2)}" value="${esc(ov.rawPriceGold)}"></div>
-          <div class="field"><label>Harga T1</label><input data-ov="mfgPriceGold" type="number" step="0.01" placeholder="${fmtDec(s.mfgBook.bestAsk, 2)}" value="${esc(ov.mfgPriceGold)}"></div>
+          <div class="field"><label>Harga Bahan</label><input data-ov="rawPriceGold" type="number" step="0.01" placeholder="${fmtDec(s.rawBook.bestAsk, 2)}" value="${esc(ov.rawPriceGold)}"></div>
+          <div class="field"><label>Harga Olahan</label><input data-ov="mfgPriceGold" type="number" step="0.01" placeholder="${fmtDec(s.mfgBook.bestAsk, 2)}" value="${esc(ov.mfgPriceGold)}"></div>
         </div>
         <div class="row" style="margin-bottom:6px;">
           <div class="field"><label>Level</label><input data-ov="level" type="number" placeholder="${fmtInt(Core.toNum(s.me.level, 1))}" value="${esc(ov.level)}"></div>
@@ -6919,9 +5496,9 @@
     if (!shadowRoot) return;
     const panel = shadowRoot.getElementById('panel');
     if (!panel) return;
-    const w = panel.offsetWidth || 460;
+    const w = panel.offsetWidth || 508;
     const h = panel.offsetHeight || 540;
-    const maxL = Math.max(8, window.innerWidth - w - 8);
+    const maxL = Math.max(8, document.documentElement.clientWidth - w - 8);
     const maxT = Math.max(8, window.innerHeight - h - 8);
     const clampedL = Math.max(8, Math.min(left, maxL));
     const clampedT = Math.max(8, Math.min(top, maxT));
@@ -6982,18 +5559,11 @@
   }
 
   function buildCopySummary(s) {
-    const rawName = Core.itemDisplayName(s.rawItemType, 'T1');
-    const mfgName = Core.itemDisplayName(s.mfgItemType, s.mfgTier);
     return [
-      `Parlamentum Helper — ${s.me?.name || 'Akun'} (Level ${s.level} · Kekuatan ${s.strength} · Ekonomi ${s.economySkill} · Pendidikan ${s.education})`,
-      `Energi hari ini: ${fmtInt(s.workEnergyToday)} / ${fmtInt(s.threshold)} | Stok Minuman Energi: ${fmtInt(s.energyDrinks)}`,
-      `Hasil 1× kerja penuh (300 energi): ${fmtInt(s.sims.oneShift.netUnits)} ${rawName} bersih`,
-      `• Sisa ke ${fmtInt(s.threshold)}: ${fmtInt(s.sims.remainToCap.netUnits)} ${rawName}`,
-      `• Penuh 0→${fmtInt(s.threshold)}: ${fmtInt(s.sims.fullFreshCap.netUnits)} ${rawName}`,
-      `• Habis semua Minuman Energi: ${fmtInt(s.sims.allEd.netUnits)} ${rawName}`,
-      `Untung & Harga Jual (${s.taxes.stateName}, Pajak Produksi ${fmtPct(s.taxes.prodTaxRate, 1)}, Pajak Ekspor ${fmtPct(s.taxes.effectiveExportTaxRate, 1)}):`,
-      `• ${rawName}: Pasar ${fmtEmas(s.rawPriceGold)} | Saran Jual ${fmtEmas(s.econ.raw.rec.recommended)} | Untung ${fmtSignedEmas(s.econ.raw.profitPer1E * s.threshold, 0)} / ${fmtInt(s.threshold)} energi (Margin ${fmtDec(s.econ.raw.marginPct, 1)}%)`,
-      `• ${mfgName} (olah sendiri): Pasar ${fmtEmas(s.mfgPriceGold)} | Saran Jual ${fmtEmas(s.econ.integrated.rec.recommended)} | Untung ${fmtSignedEmas(s.econ.integrated.profitPer1E * s.threshold, 0)} / ${fmtInt(s.threshold)} energi (Margin ${fmtDec(s.econ.integrated.marginPct, 1)}%)`,
+      `Parlamentum Helper · ${s.me?.name || 'Akun'} · Lv ${s.level}`,
+      `Energi hari ini ${fmtInt(s.workEnergyToday)} / ${fmtInt(s.threshold)} · Stok minuman ${fmtInt(s.energyDrinks)}`,
+      saleAdvice(s).join(' · '),
+      `${s.taxes.stateName} · Impor ${fmtPct(s.taxes.effectiveImportTaxRate, 2)} · Ekspor ${fmtPct(s.taxes.displayExport, 2)}`,
       `Serangan (${fmtInt(s.combat.energy)} energi): T1 ${fmtInt(s.combat.weapons[0].mean)} | T3 ${fmtInt(s.combat.weapons[2].mean)} | T5 ${fmtInt(s.combat.weapons[4].mean)}`
     ].join('\n');
   }
@@ -7058,17 +5628,17 @@
     const seenMinKeys = new Set();
     const tp = s.trainingPlan;
     const steps = tp?.bestPlan?.steps || [];
-    const tzOff = 420; // WIB (UTC+7)
+    const tzInfo = s.localTz || getLocalTzInfo();
 
     const pushSleepSafeEvent = (rawMs, titleAwake, titleAfterSleep, descAwake) => {
       if (!Number.isFinite(rawMs)) return;
-      const cl = Core.clampToWakeTimeIfSleeping(rawMs, state.sleepTime, state.wakeTime, tzOff);
+      const cl = Core.clampToWakeTimeIfSleeping(rawMs, state.sleepTime, state.wakeTime, tzInfo.offsetMin);
       const minKey = Math.round(cl.clampedMs / 60000);
       if (seenMinKeys.has(minKey)) return;
       seenMinKeys.add(minKey);
       const title = cl.wasSleeping ? titleAfterSleep : titleAwake;
       const description = cl.wasSleeping
-        ? `Latihan selesai saat tidur (${fmtWibHm(cl.origMs)} WIB). Alarm otomatis digeser ke jam bangun ${state.wakeTime} WIB agar tidurmu tidak terganggu! ${descAwake}`
+        ? `Latihan selesai saat tidur (${fmtWibHm(cl.origMs)} ${tzInfo.label}). Alarm otomatis digeser ke jam bangun ${state.wakeTime} ${tzInfo.label} agar tidurmu tidak terganggu! ${descAwake}`
         : descAwake;
       events.push({
         startMs: cl.clampedMs,
@@ -7142,10 +5712,10 @@
     const trainWib = training ? formatWibClock(training.endsAtMs) : '';
 
     strip.innerHTML = `
-      <span class="timer-pill num" title="Reset batas 12.500 energi tiap jam 07.00 WIB (00:00 UTC)">🕛 Reset Harian: <strong>${fmtDur(timers.secToReset)}</strong></span>
-      <span class="timer-pill num ${timers.goldenActive ? 'hot' : ''}" title="Jam Emas 00.00–01.00 WIB (×2 XP & ×2 isi energi)">✨ ${timers.goldenActive ? 'Jam Emas AKTIF' : 'Jam Emas'}: <strong>${fmtDur(timers.secToGolden)}</strong></span>
-      <span class="timer-pill num ${timers.secToEdReady === 0 ? 'ok' : ''}" title="Jeda minum Minuman Energi berikutnya">🥤 Minum lagi: <strong>${fmtDur(timers.secToEdReady)}</strong></span>
-      ${training ? `<span class="timer-pill num hot" title="Perkiraan jam selesai latihan dalam Waktu Indonesia Barat (WIB)">📚 ${esc(training.label)} Lv ${fmtInt(training.targetLv)}: <strong>${fmtDur(trainSec)}</strong> (${esc(trainWib)})</span>` : ''}
+      <span>Reset <strong>${fmtDur(timers.secToReset)}</strong></span>
+      <span class="${timers.goldenActive ? 'hot' : ''}">Jam emas <strong>${fmtDur(timers.secToGolden)}</strong></span>
+      <span>Minum <strong>${timers.secToEdReady ? fmtDur(timers.secToEdReady) : 'siap'}</strong></span>
+      ${training ? `<span title="${esc(trainWib)}">${esc(training.label)} <strong>${fmtDur(trainSec)}</strong></span>` : ''}
     `;
   }
 
@@ -7163,7 +5733,7 @@
       <style>${STYLES}</style>
       <div class="visually-hidden" id="sr-live" aria-live="polite"></div>
       <div id="launcher-wrap">
-        <button type="button" id="btn-recall-tr" aria-label="Tampilkan lagi fitur translate" title="Tampilkan lagi fitur translate di Chat, DM & Artikel (Alt+Shift+T)" hidden>🌐</button>
+        <button type="button" id="btn-recall-tr" aria-label="Tampilkan lagi fitur translate" title="Tampilkan lagi fitur translate di Chat, DM & Artikel (Alt+Shift+T)" hidden>Terjemah</button>
         <button type="button" id="launcher" aria-label="Buka Parlamentum Helper" title="Buka Parlamentum Helper">
           <span class="dot" id="launcher-dot"></span>
           <span>Helper</span>
@@ -7184,16 +5754,14 @@
           </div>
         </header>
         <div class="timer-strip" id="timer-strip"></div>
-        <div class="tabs" role="tablist" aria-label="Menu utama">
-          <button type="button" class="tab-btn" role="tab" data-tab="prod" aria-selected="true">⚡ Produksi</button>
-          <button type="button" class="tab-btn" role="tab" data-tab="profit" aria-selected="false">💰 Untung</button>
-          <button type="button" class="tab-btn" role="tab" data-tab="combat" aria-selected="false">⚔️ Serangan</button>
-          <button type="button" class="tab-btn" role="tab" data-tab="chat" aria-selected="false">🌐 Terjemah</button>
-        </div>
-        <div class="body" id="panel-body"></div>
+        <nav class="tabs" aria-label="Menu utama">
+          ${Object.entries({prod:'Produksi', profit:'Laba', workers:'Pekerja', train:'Latihan', combat:'Serangan', chat:'Terjemah'})
+            .map(([key,label]) => `<button class="tab-btn" type="button" data-tab="${key}">${label}</button>`).join('')}
+        </nav>
+        <div class="body" id="panel-body" tabindex="0"></div>
         <footer class="foot">
-          <span id="foot-status">Data otomatis · Aman</span>
-          <a href="https://posnew.com/tools#parlamentum-helper" target="_blank" rel="noopener noreferrer">PosNew Tools v${VERSION}</a>
+          <span id="foot-status"></span>
+          <button type="button" data-tab="settings">Pengaturan</button>
         </footer>
       </section>
     `;
@@ -7274,7 +5842,13 @@
 
     btnSync.addEventListener('click', () => syncAllLive(true));
 
-    shadowRoot.querySelectorAll('.tab-btn').forEach((btn) => {
+    panel.addEventListener('keydown', e => {
+      if (e.key === 'Escape') {
+        btnClose.click();
+        launcher.focus();
+      }
+    });
+    shadowRoot.querySelectorAll('[data-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.activeTab = btn.dataset.tab;
         savePrefs({ activeTab: state.activeTab });
@@ -7344,28 +5918,14 @@
         savePrefs({ selectedMfgCompanyId: el.value });
         syncAllLive(false);
         renderUI();
-      } else if (el.id === 'chk-wto-buyer') {
-        state.assumeWtoBuyer = Boolean(el.checked);
-        savePrefs({ assumeWtoBuyer: state.assumeWtoBuyer });
-        renderUI();
       } else if (el.id === 'sel-wf-comp') {
         state.selectedWorkforceCompanyId = el.value;
         savePrefs({ selectedWorkforceCompanyId: el.value });
-        if (el.value && !state.workforceByCompanyId[el.value]) {
-          apiGet(`/api/company/${encodeURIComponent(el.value)}/workforce`).catch(() => {});
-        }
+        syncAllLive(false);
         renderUI();
       } else if (el.id === 'sel-wf-fx') {
         state.wageFxMode = el.value;
         savePrefs({ wageFxMode: el.value });
-        renderUI();
-      } else if (el.id === 'sel-q-imptax') {
-        state.queueSimImportTax = el.value;
-        savePrefs({ queueSimImportTax: el.value });
-        renderUI();
-      } else if (el.id === 'chk-q-exempt') {
-        state.queueMyExempt = Boolean(el.checked);
-        savePrefs({ queueMyExempt: state.queueMyExempt });
         renderUI();
       } else if (el.id === 'sel-next-train') {
         state.nextTrainTargetStat = el.value;
@@ -7440,7 +6000,12 @@
       }
     });
 
-    body.addEventListener('input', (e) => {
+    // Commit numeric fields on change so that decimals can be typed without
+    // rebuilding the form and discarding a partially entered number.
+    body.addEventListener('input', e => {
+      if (e.target.id === 'txt-tr-source') state.trBoxSource = e.target.value;
+    });
+    body.addEventListener('change', (e) => {
       const el = e.target;
       if (!el) return;
       if (el.id === 'inp-ed-val') {
@@ -7484,15 +6049,13 @@
         savePrefs({ upgradeRawBurn: state.upgradeRawBurn });
         renderUI();
       } else if (el.id === 'inp-target-eco') {
-        state.targetEco = Math.max(1, Math.min(999, Math.floor(Core.toNum(el.value, 190))));
+        state.targetEco = el.value.trim() === '' ? null : Math.max(1, Math.min(999, Math.floor(Core.toNum(el.value, 100))));
         savePrefs({ targetEco: state.targetEco });
         renderUI();
       } else if (el.id === 'inp-target-edu') {
-        state.targetEdu = Math.max(1, Math.min(999, Math.floor(Core.toNum(el.value, 190))));
+        state.targetEdu = el.value.trim() === '' ? null : Math.max(1, Math.min(999, Math.floor(Core.toNum(el.value, 100))));
         savePrefs({ targetEdu: state.targetEdu });
         renderUI();
-      } else if (el.id === 'txt-tr-source') {
-        state.trBoxSource = el.value;
       } else if (el.dataset && el.dataset.ov && el.tagName === 'INPUT') {
         state.overrides[el.dataset.ov] = el.value.trim();
         renderUI();
@@ -7505,10 +6068,6 @@
       if (btn.dataset.presetEnergy) {
         state.customEnergyValue = Core.toNum(btn.dataset.presetEnergy, 12500);
         savePrefs({ customEnergyValue: state.customEnergyValue });
-        renderUI();
-      } else if (btn.dataset.queueItem) {
-        state.queueItemMode = btn.dataset.queueItem;
-        savePrefs({ queueItemMode: btn.dataset.queueItem });
         renderUI();
       } else if (btn.dataset.jumpTab) {
         state.activeTab = btn.dataset.jumpTab;
@@ -7612,14 +6171,14 @@
         savePrefs({ panelPos: null, launcherPos: null });
         panel.style.left = 'auto';
         panel.style.top = 'auto';
-        panel.style.right = '16px';
-        panel.style.bottom = '76px';
+        panel.style.right = '';
+        panel.style.bottom = '';
         const lWrap = shadowRoot.getElementById('launcher-wrap');
         if (lWrap) {
           lWrap.style.left = 'auto';
           lWrap.style.top = 'auto';
-          lWrap.style.right = '164px';
-          lWrap.style.bottom = '14px';
+          lWrap.style.right = '';
+          lWrap.style.bottom = '';
         }
       } else if (btn.id === 'btn-copy-summary') {
         const snap = buildSnapshot();
@@ -7634,9 +6193,11 @@
     });
   }
 
+  let lastSnapshot = null;
   function renderUI() {
     if (!shadowRoot) return;
-    const s = buildSnapshot();
+    const s = lastSnapshot = buildSnapshot();
+    updateWorkforcePage(s);
     const launcher = shadowRoot.getElementById('launcher');
     const recallTrBtn = shadowRoot.getElementById('btn-recall-tr');
     const launcherDot = shadowRoot.getElementById('launcher-dot');
@@ -7652,60 +6213,47 @@
     panel.hidden = !state.open;
 
     launcherDot.classList.toggle('warn', !s.hasData || s.workEnergyToday > s.threshold);
-    if (s.hasData) {
-      const bestMgn = s.econ.bestPrimary === 'INTEGRATED' ? s.econ.integrated.marginPct : s.econ.raw.marginPct;
-      launcher.title = `Parlamentum Helper (tahan & geser untuk pindah posisi) · Sisa ${fmtInt(s.remainToThreshold)} energi · Margin ${fmtDec(bestMgn, 0)}%`;
-    } else {
-      launcher.title = 'Parlamentum Helper (tahan & geser untuk pindah posisi)';
-    }
+    launcher.title = s.hasData ? `${saleAdvice(s)[0]} · Sisa ${fmtInt(s.remainToThreshold)} energi` : 'Buka Parlamentum Helper';
 
     if (!state.open) return;
 
-    // Remember which <details class="fold"> elements are open so typing inside them doesn't collapse them
-    const openFolds = [];
-    body.querySelectorAll('details.fold').forEach((d, idx) => {
-      if (d.open) openFolds.push(idx);
-    });
-
-    const prevScroll = body.scrollTop;
+    const sameTab = body.dataset.view === state.activeTab;
+    const openFolds = new Set();
+    if (sameTab) body.querySelectorAll('details').forEach((d, i) => { if (d.open) openFolds.add(i); });
+    const prevScroll = sameTab ? body.scrollTop : 0;
+    body.dataset.view = state.activeTab;
     const activeEl = shadowRoot.activeElement;
     const activeId = activeEl?.id || '';
     const activeOv = activeEl?.dataset?.ov || '';
     const selStart = typeof activeEl?.selectionStart === 'number' ? activeEl.selectionStart : null;
 
-    hdrTitle.textContent = s.hasData ? `Parlamentum Helper · ${s.me.name || 'Akun'}` : 'Parlamentum Helper';
-    hdrSub.textContent = s.hasData
-      ? `Level ${s.level} · Kekuatan ${s.strength} · Ekonomi ${s.economySkill} · ${fmtEmas(s.liveGold, 0)}`
-      : 'Menghubungkan data live…';
+    hdrTitle.textContent = s.hasData ? `${s.me.name || 'Parlamentum'} · Lv ${s.level}` : 'Parlamentum Helper';
+    hdrSub.textContent = s.hasData ? `${fmtEmas(s.liveGold, 0)} · ${fmtInt(s.liveEnergy)}/${s.energyMax} energi` : 'Menghubungkan…';
     btnSync.disabled = state.syncing;
     btnSync.textContent = state.syncing ? 'Memuat…' : '↻ Perbarui';
 
-    shadowRoot.querySelectorAll('.tab-btn').forEach((btn) => {
-      btn.setAttribute('aria-selected', btn.dataset.tab === state.activeTab ? 'true' : 'false');
+    shadowRoot.querySelectorAll('[data-tab]').forEach((btn) => {
+      btn.setAttribute('aria-pressed', String(btn.dataset.tab === state.activeTab));
     });
 
     const errBanner = state.lastError ? `<div class="callout bad">${esc(state.lastError)}</div>` : '';
     const ovBanner = s.hasOverride
-      ? `<div class="callout"><strong>Mode Simulasi Aktif:</strong> sebagian angka diubah manual (buka tab Terjemah → Pengaturan untuk reset ke asli).</div>`
+      ? '<div class="callout">Simulasi aktif · <button id="btn-reset-ov">Pakai data game</button></div>'
       : '';
 
-    let contentHtml = '';
-    if (state.activeTab === 'prod') contentHtml = renderProdTab(s);
-    else if (state.activeTab === 'profit') contentHtml = renderProfitTab(s);
-    else if (state.activeTab === 'combat') contentHtml = renderCombatTab(s);
-    else contentHtml = renderChatTab(s);
-
-    body.innerHTML = errBanner + ovBanner + contentHtml;
-
-    body.querySelectorAll('details.fold').forEach((d, idx) => {
-      if (openFolds.includes(idx)) d.open = true;
-    });
+    const render = {prod:renderProdTab, profit:renderProfitTab, workers:renderWorkersTab,
+      train:renderTrainingSleepCard, combat:renderCombatTab, chat:renderChatTab, settings:renderSettings};
+    const content = !s.hasData && !['settings','chat'].includes(state.activeTab)
+      ? '<div class="card">Menunggu data akun. Buka menu game atau tekan Perbarui.</div>'
+      : render[state.activeTab](s);
+    body.innerHTML = errBanner + (state.activeTab === 'workers' ? '' : ovBanner) + content;
+    body.querySelectorAll('details').forEach((d, i) => { d.open = openFolds.has(i); });
     body.scrollTop = prevScroll;
     updateLiveTimerStrip();
 
     if (state.lastSyncAt) {
       const t = new Date(state.lastSyncAt);
-      footStatus.textContent = `Diperbarui ${t.toTimeString().slice(0, 8)} · Aman (hanya baca)`;
+      footStatus.textContent = `Diperbarui ${t.toTimeString().slice(0, 8)} · Hanya baca`;
     } else {
       footStatus.textContent = 'Klik ↻ Perbarui untuk memuat data';
     }
@@ -7733,7 +6281,7 @@
     }
     if (state.autoRefreshSec > 0) {
       refreshTimer = setInterval(() => {
-        if (document.visibilityState === 'visible' && state.open) syncAllLive(false);
+        if (document.visibilityState === 'visible' && (state.open || pageCompanyId())) syncAllLive(false);
       }, state.autoRefreshSec * 1000);
     }
   }

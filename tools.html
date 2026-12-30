@@ -65,26 +65,19 @@
             <section class="page-hero">
                 <div class="eyebrow"><i data-lucide="compass" width="16" height="16"></i>Browser tools · Parlamentum.org</div>
                 <h1>Parlamentum <span>Helper</span></h1>
-                <p>HUD real-time &amp; 100% dinamis untuk <strong>parlamentum.org</strong> (termasuk <code>/dashboard</code>, <code>/company</code>, <code>/global-market</code>, <code>/messages</code>, dan <code>/press/article/...</code>): simulasi Minuman Energi &amp; lembur 12.500+, kalkulator produksi pabrik Besi/Senjata T1, kalkulator untung &amp; margin setelah pajak negara + saran harga jual, kekuatan serangan, <strong>terjemahan 1-klik artikel pers</strong> (deteksi bahasa otomatis ke Indonesia), serta <strong>auto-translate per pesan chat &amp; DM</strong> + terjemah ketikan Indonesia ke Turki, Spanyol, Inggris, dan bahasa lain.</p>
+                <p>Edisi Loki_NEL memprioritaskan Besi Mentah dan Senjata T1 serta memakai jadwal WIB. Bandingkan laba, cek batas upah tiap pekerja dan pantau antrean pasar langsung di Parlamentum.</p>
                 <div class="hero-actions">
-                    <a class="button button-primary" href="/Parlamentum-Helper.user.js?v=1.10.0"><i data-lucide="download"></i>Pasang Userscript v1.10.0</a>
+                    <a class="button button-primary" href="/Parlamentum-Helper.user.js?v=1.11.0"><i data-lucide="download"></i>Pasang edisi Loki_NEL v1.11.0</a>
                     <a class="button button-secondary" href="https://parlamentum.org/dashboard" target="_blank" rel="noopener noreferrer"><i data-lucide="external-link"></i>Buka Parlamentum</a>
                     <a class="button button-secondary" href="https://parlamentum.org/messages" target="_blank" rel="noopener noreferrer"><i data-lucide="messages-square"></i>Buka DM Parlamentum</a>
                 </div>
                 <div class="skill-list">
-                    <span class="skill">Userscript v1.10.0</span>
-                    <span class="skill">Strategi Antrian &amp; Pajak Impor</span>
-                    <span class="skill">Batas Aman Lembur 20%</span>
-                    <span class="skill">Kalender .ics Anti-Bangun Tidur</span>
-                    <span class="skill">Jadwal Latihan &amp; Tidur WIB</span>
-                    <span class="skill">Analisis Untung Pegawai</span>
-                    <span class="skill">100% Live API &amp; Dinamis</span>
-                    <span class="skill">Simulasi 12.500+ Energi</span>
-                    <span class="skill">Untung, Margin &amp; Pajak</span>
-                    <span class="skill">Kekuatan Serangan</span>
-                    <span class="skill">Terjemah Artikel 1-Klik</span>
-                    <span class="skill">Terjemah Chat &amp; DM</span>
-                    <span class="skill">Read-Only Aman</span>
+                    <span class="skill">Laba per 1.000 energi</span>
+                    <span class="skill">Batas upah 7 hari</span>
+                    <span class="skill">Pajak dari API</span>
+                    <span class="skill">Jadwal latihan</span>
+                    <span class="skill">Serangan</span>
+                    <span class="skill">Terjemah</span>
                 </div>
                 <nav class="tool-jump" aria-label="Navigasi cepat tools">
                     <a href="#parlamentum-helper"><i data-lucide="compass"></i>Parlamentum Helper</a>
@@ -102,17 +95,17 @@
                             <a class="skill" href="https://www.tampermonkey.net/" target="_blank" rel="noopener noreferrer">Chrome / Edge · Tampermonkey ↗</a>
                             <a class="skill" href="https://addons.mozilla.org/firefox/addon/violentmonkey/" target="_blank" rel="noopener noreferrer">Firefox · Violentmonkey ↗</a>
                         </div>
-                        <p>2. Klik tombol <strong>Pasang Userscript v1.10.0</strong> di atas, lalu konfirmasi pemasangan di Tampermonkey atau Violentmonkey.</p>
+                        <p>2. Klik <strong>Pasang edisi Loki_NEL</strong> di atas, lalu konfirmasi pemasangan di Tampermonkey atau Violentmonkey. Nonaktifkan edisi lain jika sudah terpasang.</p>
                         <p>3. Buka atau muat ulang <code>parlamentum.org</code> (halaman <code>/dashboard</code>, <code>/messages</code>, atau halaman game lainnya). Tombol melayang <strong>Parlamentum Helper</strong> muncul di kanan bawah (di atas tombol Obrolan Global) dan toolbar terjemahan otomatis menempel di Chat &amp; DM.</p>
                         <p>4. Jika Tampermonkey menanyakan izin akses lintas-domain ke <code>translate.googleapis.com</code> atau <code>api.mymemory.translated.net</code> untuk fitur translasi chat, pilih <strong>Selalu izinkan (Always allow)</strong>.</p>
                     </section>
 
                     <section class="content-card content-section">
                         <h2><i data-lucide="list-checks"></i>Fitur &amp; Cara Pakai</h2>
-                        <p>1. <strong>⚡ Tab Produksi &amp; Batas Aman Margin 20%:</strong> Otomatis membaca stats, pabrik bahan baku &amp; olahan, skor kota/mahkota, konvoi, pajak produksi, dan stok Minuman Energi. Menampilkan hasil bersih per 1 shift, sisa menuju batas lembur, habis semua Minuman Energi, serta <strong>Batas Aman Minuman Energi konservatif (jaga margin ≥ 20%</strong> di antara jual bahan mentah vs olah jadi senjata, persentase bisa diubah) agar tidak pernah minus saat lembur.</p>
-                        <p>2. <strong>💰 Tab Untung, Strategi Antrian Pasar Global (Pajak Impor >0% &amp; WTO), Jadwal Tidur &amp; Kalender (<code>.ics</code>):</strong> Menggabungkan <strong>Emas tunai, aset dagangan aktif + posisi antrian FIFO &amp; tembok jual di Pasar Global (termasuk kalkulator biaya akhir saat pajak impor > 0% &amp; keunggulan WTO), cadangan Valas, stok Minuman Energi, EXP upgrade pabrik, serta jadwal latihan &amp; tidur</strong> dengan tombol <strong>📅 Simpan ke Kalender (.ics)</strong> yang otomatis menggeser alarm ke jam bangunmu (tidak membangunkan saat tidur!). Analisis untung/rugi pegawai tetap tersedia rapi di dalam panel tanpa mengubah tampilan halaman <code>/company</code>.</p>
-                        <p>3. <strong>⚔️ Tab Serangan &amp; Jam Selesai Latihan (WIB):</strong> Kalkulator serangan Senjata &amp; Kapal/Drone T1–T5 di wilayah perang pilihan, plus <strong>jam selesai latihan dalam WIB</strong> (langsung tampil di kotak Latihan dashboard seperti <code>Selesai 17.08 WIB</code> dan di bar atas panel).</p>
-                        <p>4. <strong>🌐 Terjemah Artikel Pers (Baca &amp; Tulis), Chat &amp; DM + Tombol Sembunyikan/Recall:</strong> Di halaman baca artikel (<code>/press/article/...</code>), klik <strong>🌐 Terjemahkan Artikel ke Indonesia</strong> (deteksi bahasa otomatis + kembali ke asli). Di halaman tulis artikel (<code>/press/new</code>), komentar artikel, Chat, dan DM (<code>/messages</code>), ketik Bahasa Indonesia lalu tekan <strong>Alt + T</strong> untuk langsung menerjemahkan ke <strong>Turki / Spanyol / Inggris</strong> (di editor artikel menjaga format Markdown &amp; gambar). Klik <strong>✕ Sembunyikan</strong> (atau <strong>Alt + Shift + T</strong>) kapan saja agar tampilan kembali 100% normal, lalu klik <strong>🌐 Tampilkan Translate</strong> di kanan bawah untuk memunculkannya kembali.</p>
+                        <p><strong>Produksi</strong> menunjukkan sisa energi normal, hasil bersih, ruang gudang dan batas lembur sesuai target margin. Buka rincian untuk mengubah target energi atau melihat biaya naik level.</p>
+                        <p><strong>Laba</strong> membandingkan hasil penjualan bahan baku dan barang jadi untuk 1.000 energi. Antrean menunjukkan perkiraan waktu berdasarkan volume 24 jam. Tarif impor dibaca dari negara pemain di API game.</p>
+                        <p><strong>Pekerja</strong> menampilkan estimasi untung atau rugi selama tujuh hari, dimulai dari kerugian terbesar. Di <code>/company</code>, lihat batas gaji per 10 energi di bawah nama pekerja. Batas itu menunjukkan titik impas pada harga sekarang.</p>
+                        <p><strong>Latihan</strong> memuat jadwal tidur, pengingat dan ekspor kalender <code>.ics</code>. <strong>Serangan</strong> menghitung kekuatan senjata, kapal dan drone. <strong>Terjemah</strong> menyediakan terjemahan chat, DM dan artikel. Tekan <strong>Alt + T</strong> untuk menerjemahkan ketikan atau <strong>Alt + Shift + T</strong> untuk menyembunyikan tombol.</p>
                     </section>
                 </div>
 
@@ -120,19 +113,19 @@
                     <h2><i data-lucide="circle-help"></i>Panduan cepat</h2>
                     <details open>
                         <summary>Apakah data pajak, harga pasar, dan stats otomatis mengikuti perubahan?</summary>
-                        <p>Ya, 100% dinamis. Userscript menyadap respons API game secara pasif saat kamu bermain sekaligus menyediakan tombol <strong>↻ Sync</strong> dan auto-refresh berkala untuk menarik stats terbaru, level pabrik, konvoi, indeks wilayah, pajak negara, dan order book Global Market live. Kamu juga bisa menguji skenario <em>What-If</em> di tab <strong>⚙️ Sim</strong> lalu reset kembali ke Live kapan saja.</p>
+                        <p>Tekan <strong>Perbarui</strong> untuk mengambil data terbaru atau pilih interval di <strong>Pengaturan</strong>. Simulasi harga dan kemampuan tidak mengubah tarif impor maupun laporan pekerja.</p>
                     </details>
                     <details>
                         <summary>Apakah userscript ini aman untuk akun Parlamentum?</summary>
-                        <p>Aman. Userscript beroperasi <strong>100% read-only</strong> terhadap mekanik game — tidak pernah mengirim request kerja, minum Energy Drink, transaksi pasar, serangan perang, maupun mengirim pesan chat secara otomatis. Semua keputusan klik dan kirim pesan tetap di tangan kamu.</p>
+                        <p>Helper hanya membaca data game. Kamu tetap mengatur upah, bekerja, berdagang, menyerang dan mengirim pesan sendiri. Saat diterjemahkan, teks dikirim ke layanan terjemahan eksternal.</p>
                     </details>
                     <details>
                         <summary>Bagaimana cara menerjemahkan ketikan Indonesia saat membalas DM di /messages?</summary>
-                        <p>Buka percakapan di <code>parlamentum.org/messages</code>. Jika lawan bicara memakai bahasa Turki atau Spanyol, klik tombol <strong>↩ Balas TR/ES</strong> pada terjemahan pesannya (atau pilih bahasa di toolbar di atas kotak ketik DM), ketik pesanmu dalam Bahasa Indonesia, lalu tekan <strong>Alt+T</strong> (atau klik tombol <strong>🌐 ID → TR</strong>). Teks di kotak DM langsung berubah menjadi bahasa target — tinggal periksa lalu kirim. Klik <strong>↩ Asli</strong> bila ingin mengembalikan teks Indonesia.</p>
+                        <p>Buka percakapan di <code>parlamentum.org/messages</code>. Jika lawan bicara memakai bahasa Turki atau Spanyol, klik tombol <strong>↩ Balas TR/ES</strong> pada terjemahan pesannya (atau pilih bahasa di toolbar di atas kotak ketik DM), ketik pesanmu dalam Bahasa Indonesia, lalu tekan <strong>Alt+T</strong> (atau klik tombol <strong>ID → TR</strong>). Teks di kotak DM langsung berubah menjadi bahasa target — tinggal periksa lalu kirim. Klik <strong>↩ Asli</strong> bila ingin mengembalikan teks Indonesia.</p>
                     </details>
                     <details>
-                        <summary>Apa beda Profit Margin (%) dan ROI (%) di tab Profit?</summary>
-                        <p><strong>Profit Margin (%)</strong> adalah persentase keuntungan bersih terhadap harga jual bersih di pasar (<code>Untung ÷ Harga Jual Bersih</code>), sedangkan <strong>ROI / Markup (%)</strong> adalah persentase keuntungan terhadap modal HPP Energy Drink (<code>Untung ÷ HPP ED</code>). Keduanya ditampilkan berdampingan agar mudah menentukan harga jual optimal.</p>
+                        <summary>Apa beda margin dan ROI di tab Laba?</summary>
+                        <p>Margin membagi laba dengan pendapatan bersih. ROI membagi laba dengan biaya produksi. Keduanya bisa dilihat di rincian biaya.</p>
                     </details>
                 </aside>
             </div>
