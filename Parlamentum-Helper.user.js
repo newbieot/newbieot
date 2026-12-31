@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Parlamentum Helper — Hitung Hasil, Untung, Serangan & Terjemah Chat
 // @namespace    https://posnew.com/tools
-// @version      1.15.0
+// @version      1.15.1
 // @description  Edisi Loki_NEL untuk Besi dan Senjata T1. Laba, batas upah 7 hari, pajak negara, antrean pasar, latihan WIB, serangan dan terjemahan.
 // @author       Ikhsan Radiansyah (PosNew Hub)
 // @match        https://parlamentum.org/*
@@ -2215,7 +2215,7 @@
   pageWin.__PARLAMENTUM_HELPER_LOADED__ = true;
 
   const Core = (typeof globalThis !== 'undefined' && globalThis.ParlamentumHelperCore) || window.ParlamentumHelperCore;
-  const VERSION = '1.15.0';
+  const VERSION = '1.15.1';
   const STORAGE_KEY = 'parlamentum_helper_prefs_v1';
   const HEADERS_KEY = 'parlamentum_helper_auth_hdrs_v2';
   const TR_CACHE_KEY = 'parlamentum_helper_tr_cache_v1';
@@ -4295,6 +4295,12 @@
   function scanChatDomNow() {
     if (location.pathname.startsWith('/contracts')) updateContractDraft(lastSnapshot);
     if (!document.body) return;
+    const marketHeader = globalMarketAnchor();
+    if (marketHeader) {
+      const holding = marketHolding();
+      const key = holding ? holding.item + ':' + holding.qty : '';
+      if (marketHeader.nextElementSibling?.id !== 'ph-global-convoy' || key !== lastMarketHolding) scheduleRender();
+    }
     injectChatPageStyles();
     applyTranslateUiVisibility();
     if (lastSnapshot && location.pathname.startsWith('/company')) updateWorkforcePage(lastSnapshot);
@@ -4317,6 +4323,7 @@
     while (cur) {
       if (
         cur.id === 'parlamentum-helper-host' ||
+        cur.id === 'ph-global-convoy' ||
         cur.classList?.contains('ph-tr-line') ||
         cur.classList?.contains('ph-msg-host') ||
         cur.classList?.contains('ph-composer-bar') ||
@@ -4614,6 +4621,39 @@
 
 
   const marketCode = item => ({ WHEAT_RAW:'GRAIN_RAW', WOOD_RAW:'TIMBER_RAW' }[item] || item);
+  const isGlobalMarket = () => location.pathname.replace(/\/$/, '') === '/global-market';
+  const globalMarketHref = item => '/global-market#' + marketCode(item);
+  const globalMarketAnchor = () => isGlobalMarket()
+    ? document.querySelector('[data-testid="gm-console"] > header')
+    : null;
+
+  function marketHolding() {
+    if (!isGlobalMarket()) return null;
+    const tab = document.querySelector('[data-testid^="gm-item-btn-"][aria-selected="true"]');
+    const item = Core.normalizeItemType(tab?.dataset.testid.slice('gm-item-btn-'.length));
+    if (!Core.convoyItems.includes(item)) return null;
+    const strip = document.querySelector('[data-testid="gm-strip"]');
+    const holding = Array.from(strip?.children || []).find(cell =>
+      /^(milikmu|yours|you own|owned)$/i.test(cell.firstElementChild?.textContent.trim() || '')
+    );
+    const count = holding?.children[1]?.textContent.trim();
+    if (!count || !/^\d[\d.,\s]*$/.test(count)) return null;
+    return { item, qty: Number(count.replace(/\D/g, '')) };
+  }
+
+  const recentMarketHoldings = new Map();
+  let lastMarketHolding = '';
+  function collectMarketStock(me, stock, now) {
+    const holding = marketHolding();
+    lastMarketHolding = holding ? holding.item + ':' + holding.qty : '';
+    if (!me.id) return;
+    if (holding) recentMarketHoldings.set(holding.item, { ...holding, player: me.id, at: now });
+    for (const record of recentMarketHoldings.values()) {
+      if (record.player !== me.id || now - record.at >= 180000) continue;
+      if (record.item === holding?.item || stock[record.item] == null) stock[record.item] = record.qty;
+    }
+  }
+
   const planKey = id => 'supply:' + id;
   function readSupply(me, now) {
     const key = planKey(me.id);
@@ -4650,6 +4690,7 @@
         Object.assign(stock,current);
       }
     }
+    collectMarketStock(me, stock, now);
     if (now - cfg.at < 1800000) {
       for (const item of Core.convoyItems) stock[item] ??= cfg.seen?.[item];
     }
@@ -5398,15 +5439,112 @@
       '<div class="tiny">Buka Misi → Mingguan lalu tekan Perbarui untuk membaca sisa energi, atau isi sendiri. Awal minggu diasumsikan 3.000 energi. Inventaris kosong dianggap 0. Hapus input stok untuk kembali ke data game. Tidak termasuk senjata yang sudah ditawarkan.</div>' : '') + '</details>';
   }
 
+  function convoyBuyAdvice(s, row) {
+    if (s.deals.includes(row)) return { text: 'Beli ' + fmtInt(row.deal) + ' · ' + fmtEmas(row.dealCost), good: true };
+    if (s.stock[row.item] == null) return { text: 'Cek stok' };
+    if (!row.hasPrice) return { text: 'Belum ada harga' };
+    if (!s.quotesReady) return { text: 'Perbarui harga' };
+    if (!row.target) return { text: 'Belum ada acuan' };
+    return { text: row.deal ? 'Cek kas' : 'Tunggu' };
+  }
+
+  function convoyShoppingRows(s) {
+    return s.convoyPlan.rows.slice().sort((a, b) => Number(s.deals.includes(b)) - Number(s.deals.includes(a)));
+  }
+
+  function renderGlobalMarketAdvisor(s) {
+    const anchor = globalMarketAnchor();
+    if (!anchor?.parentElement) return;
+    const { rows, sites, transfers } = s.convoyPlan;
+    let host = document.getElementById('ph-global-convoy');
+    if (!host) {
+      host = document.createElement('div');
+      host.id = 'ph-global-convoy';
+      const panel = host.attachShadow({mode: 'open'});
+      panel.innerHTML = `<style>
+        :host { display: block; color: #e8edf3; font: 14px/1.4 system-ui,sans-serif; }
+        section { padding: 12px 16px; border-bottom: 1px solid #37414c; background: #131d29; }
+        header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+        h2 { margin: 0; font-size: 16px; font-weight: 650; }
+        p { margin: 8px 0 0; }
+        small, p { color: #aebccd; }
+        ul { list-style: none; margin: 8px 0; padding: 0; }
+        li { display: grid; grid-template-columns: minmax(9rem, 1fr) minmax(10rem, 1fr) minmax(8rem, auto);
+          gap: 4px 16px; align-items: center; margin: 0; padding: 7px 0; border-top: 1px solid #344052; }
+        li > a { font-weight: 650; }
+        .deal { color: #79e0b5; }
+        a { color: #f2ca80; text-underline-offset: .2em; }
+        button { font: inherit; padding: 6px 10px; border: 1px solid #596c82; border-radius: 5px;
+          background: #182536; color: inherit; cursor: pointer; }
+        button:disabled { opacity: .7; cursor: wait; }
+        @media (max-width: 550px) {
+          section { padding: 10px; }
+          li { grid-template-columns: minmax(0, 1fr) auto; }
+          li > small { grid-row: 2; grid-column: 1 / -1; }
+          li > strong { text-align: right; }
+        }
+      </style>
+      <section aria-labelledby="market-convoy-title">
+        <header>
+          <h2 id="market-convoy-title">Belanja konvoi</h2>
+          <button type="button" id="ph-refresh-market">Perbarui</button>
+        </header>
+        <div id="ph-market-advice"></div>
+      </section>`;
+      panel.getElementById('ph-refresh-market').addEventListener('click', () => syncAllLive(true));
+      panel.addEventListener('click', event => {
+        const link = event.target.closest('a[data-item]');
+        if (!link || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        const tab = document.querySelector('[data-testid="gm-item-btn-' + link.dataset.item + '"]');
+        if (!tab) return;
+        event.preventDefault();
+        if (tab.getAttribute('aria-selected') !== 'true') tab.click();
+        requestAnimationFrame(() => {
+          document.querySelector('[data-testid="gm-listings"]')?.scrollIntoView({block:'start'});
+        });
+      });
+    }
+    if (anchor.nextElementSibling !== host) anchor.after(host);
+    const panel = host.shadowRoot;
+    const refresh = panel.getElementById('ph-refresh-market');
+    refresh.disabled = state.syncing;
+    refresh.textContent = state.syncing ? 'Memuat…' : 'Perbarui';
+    const content = panel.getElementById('ph-market-advice');
+    let html;
+    if (!s.hasData) {
+      html = '<p>Menunggu data akun. Tekan Perbarui jika daftar belum muncul.</p>';
+    } else if (!sites.length) {
+      html = '<p>Pilih level konvoi di Helper → Laba → Konvoi.</p>';
+    } else {
+      const items = convoyShoppingRows(s).map(row => {
+        const advice = convoyBuyAdvice(s, row);
+        const current = s.priceReady && row.firstPrice ? fmtDec(row.firstPrice, 4) : '—';
+        const target = row.target ? fmtDec(row.target, 4) : '—';
+        return `<li><a href="${globalMarketHref(row.item)}" data-item="${marketCode(row.item)}">
+          ${esc(Core.itemDisplayName(row.item))} × ${fmtInt(row.qty)}</a>
+          <small>Pasar ${current} · target ≤ ${target} emas/unit${row.missing && s.priceReady ? " · Pasar kurang " + fmtInt(row.missing) : ""}</small>
+          <strong class="${advice.good ? 'deal' : ''}">${esc(advice.text)}</strong></li>`;
+      }).join('');
+      const factory = transfers.map(row => fmtInt(row.qty) + ' ' + Core.itemDisplayName(row.item)).join(', ');
+      html = items ? '<ul>' + items + '</ul>' : '<p>Kebutuhan pasar sudah tercukupi.</p>';
+      if (factory) html += '<p>Tarik dari pabrik ' + esc(factory) + '.</p>';
+      if (rows.some(row => s.stock[row.item] == null)) {
+        html += '<p>Jumlah dengan status Cek stok masih sementara. Buka <a href="/convoy">Konvoi</a> untuk membaca semua stok, atau pilih bahannya di pasar.</p>';
+      }
+      if (items) html += '<p><small>Harga termasuk pajak. Target 5% di bawah rata-rata transaksi 24 jam.</small></p>';
+    }
+    if (content.dataset.html !== html) {
+      content.innerHTML = html;
+      content.dataset.html = html;
+    }
+  }
+
   function shopping(s) {
     const c = s.convoyPlan;
-    const link = item => '<a style="color:inherit;text-decoration:underline" href="/market#' + marketCode(item) + '">' +
+    const link = item => '<a style="color:inherit;text-decoration:underline" href="' + globalMarketHref(item) + '">' +
       esc(Core.itemDisplayName(item)) + '</a>';
-    const lines = c.rows.slice().sort((a,b) => Number(s.deals.includes(b)) - Number(s.deals.includes(a))).map(r => {
-      const good = s.deals.includes(r);
-      const action = good ? 'Beli ' + fmtInt(r.deal) + ' · ' + fmtEmas(r.dealCost)
-        : s.stock[r.item] == null ? 'Cek stok' : !r.hasPrice ? 'Belum ada harga' : !s.quotesReady ? 'Perbarui'
-        : !r.target ? 'Belum ada acuan' : r.deal ? 'Cek kas' : 'Tunggu';
+    const lines = convoyShoppingRows(s).map(r => {
+      const { good, text: action } = convoyBuyAdvice(s, r);
       return '<div class="sep"></div><div class="pair"><strong>' + link(r.item) + ' × ' + fmtInt(r.qty) +
         '</strong><strong class="' + (good ? 'pos' : 'warn') + '">' + action + '</strong></div>' +
         '<div class="tiny">Harga ' + (r.firstPrice ? fmtDec(r.firstPrice,4) : '—') +
@@ -6786,6 +6924,7 @@
   function renderUI() {
     if (!shadowRoot) return;
     const s = lastSnapshot = buildSnapshot();
+    if (isGlobalMarket()) renderGlobalMarketAdvisor(s);
     updateWorkforcePage(s);
     if (location.pathname.startsWith('/contracts')) updateContractDraft(s);
     const launcher = shadowRoot.getElementById('launcher');
@@ -6874,7 +7013,7 @@
     }
     if (state.autoRefreshSec > 0) {
       refreshTimer = setInterval(() => {
-        if (document.visibilityState === 'visible' && (state.open || pageCompanyId())) syncAllLive(false);
+        if (document.visibilityState === 'visible' && (state.open || pageCompanyId() || isGlobalMarket())) syncAllLive(false);
       }, state.autoRefreshSec * 1000);
     }
   }
