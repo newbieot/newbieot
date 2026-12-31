@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Parlamentum Helper — Hitung Hasil, Untung, Serangan & Terjemah Chat
 // @namespace    https://posnew.com/tools
-// @version      1.15.1
+// @version      1.15.2
 // @description  Edisi Loki_NEL untuk Besi dan Senjata T1. Laba, batas upah 7 hari, pajak negara, antrean pasar, latihan WIB, serangan dan terjemahan.
 // @author       Ikhsan Radiansyah (PosNew Hub)
 // @match        https://parlamentum.org/*
@@ -2215,7 +2215,7 @@
   pageWin.__PARLAMENTUM_HELPER_LOADED__ = true;
 
   const Core = (typeof globalThis !== 'undefined' && globalThis.ParlamentumHelperCore) || window.ParlamentumHelperCore;
-  const VERSION = '1.15.1';
+  const VERSION = '1.15.2';
   const STORAGE_KEY = 'parlamentum_helper_prefs_v1';
   const HEADERS_KEY = 'parlamentum_helper_auth_hdrs_v2';
   const TR_CACHE_KEY = 'parlamentum_helper_tr_cache_v1';
@@ -5448,9 +5448,15 @@
     return { text: row.deal ? 'Cek kas' : 'Tunggu' };
   }
 
+  const rawMarketOrder = ['WHEAT_RAW', 'IRON_RAW', 'OIL_RAW', 'COTTON_RAW', 'WOOD_RAW', 'COAL_RAW', 'COPPER_RAW'];
   function convoyShoppingRows(s) {
-    return s.convoyPlan.rows.slice().sort((a, b) => Number(s.deals.includes(b)) - Number(s.deals.includes(a)));
+    const tabs = isGlobalMarket() ? document.querySelectorAll('[data-testid^="gm-item-btn-"]') : [];
+    const itemOrder = [...tabs].map(tab => Core.normalizeItemType(tab.dataset.testid.slice('gm-item-btn-'.length)));
+    const rank = new Map([...new Set([...itemOrder, ...rawMarketOrder])].map((item, index) => [item, index]));
+    return s.convoyPlan.rows.slice().sort((a, b) => rank.get(a.item) - rank.get(b.item));
   }
+
+  let marketAdvisorCollapsed = Boolean(prefs.marketAdvisorCollapsed);
 
   function renderGlobalMarketAdvisor(s) {
     const anchor = globalMarketAnchor();
@@ -5463,8 +5469,10 @@
       const panel = host.attachShadow({mode: 'open'});
       panel.innerHTML = `<style>
         :host { display: block; color: #e8edf3; font: 14px/1.4 system-ui,sans-serif; }
+        :host([hidden]), [hidden] { display: none; }
         section { padding: 12px 16px; border-bottom: 1px solid #37414c; background: #131d29; }
         header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+        .actions { display: flex; gap: 8px; flex-wrap: wrap; }
         h2 { margin: 0; font-size: 16px; font-weight: 650; }
         p { margin: 8px 0 0; }
         small, p { color: #aebccd; }
@@ -5487,11 +5495,19 @@
       <section aria-labelledby="market-convoy-title">
         <header>
           <h2 id="market-convoy-title">Belanja konvoi</h2>
-          <button type="button" id="ph-refresh-market">Perbarui</button>
+          <div class="actions">
+            <button type="button" id="ph-refresh-market">Perbarui</button>
+            <button type="button" id="ph-toggle-market" aria-controls="ph-market-advice">Sembunyikan</button>
+          </div>
         </header>
         <div id="ph-market-advice"></div>
       </section>`;
       panel.getElementById('ph-refresh-market').addEventListener('click', () => syncAllLive(true));
+      panel.getElementById('ph-toggle-market').addEventListener('click', () => {
+        marketAdvisorCollapsed = !marketAdvisorCollapsed;
+        savePrefs({ marketAdvisorCollapsed });
+        renderGlobalMarketAdvisor(lastSnapshot);
+      });
       panel.addEventListener('click', event => {
         const link = event.target.closest('a[data-item]');
         if (!link || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -5505,11 +5521,20 @@
       });
     }
     if (anchor.nextElementSibling !== host) anchor.after(host);
+    host.hidden = s.hasData && sites.length > 0 && rows.length === 0;
     const panel = host.shadowRoot;
     const refresh = panel.getElementById('ph-refresh-market');
+    const toggle = panel.getElementById('ph-toggle-market');
+    toggle.setAttribute('aria-expanded', String(!marketAdvisorCollapsed));
+    toggle.textContent = marketAdvisorCollapsed ? 'Tampilkan' : 'Sembunyikan';
+    refresh.hidden = marketAdvisorCollapsed;
+    panel.getElementById('market-convoy-title').textContent =
+      marketAdvisorCollapsed && rows.length ? 'Belanja konvoi · ' + fmtInt(rows.length) + ' bahan' : 'Belanja konvoi';
     refresh.disabled = state.syncing;
     refresh.textContent = state.syncing ? 'Memuat…' : 'Perbarui';
     const content = panel.getElementById('ph-market-advice');
+    content.hidden = marketAdvisorCollapsed;
+    if (host.hidden) return;
     let html;
     if (!s.hasData) {
       html = '<p>Menunggu data akun. Tekan Perbarui jika daftar belum muncul.</p>';
