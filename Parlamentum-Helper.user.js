@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Parlamentum Helper — Hitung Hasil, Untung, Serangan & Terjemah Chat
 // @namespace    https://posnew.com/tools
-// @version      1.13.1
+// @version      1.14.0
 // @description  Edisi Loki_NEL untuk Besi dan Senjata T1. Laba, batas upah 7 hari, pajak negara, antrean pasar, latihan WIB, serangan dan terjemahan.
 // @author       Ikhsan Radiansyah (PosNew Hub)
 // @match        https://parlamentum.org/*
@@ -167,10 +167,12 @@
     return String(company.produces || '').toUpperCase().endsWith('_RAW');
   }
 
-  function calcCompanyStorageCap(isRaw, level) {
+  function calcCompanyStorageCap(isRaw, level, tier = 'T1', product) {
     const lv = Math.max(1, toNum(level, 1));
     if (isRaw) return { outputCap: 2000 * lv, rawCap: 0 };
-    return { outputCap: 3000 * lv, rawCap: 18000 * lv };
+    const multiInput = ['BUILDING_MATERIALS', 'FUEL', 'ELECTRONICS', 'SHIP', 'DRONE'].includes(product);
+    const rawPerLevel = multiInput ? 6000 : 18000 + 4500 * Math.max(0, TIERS.indexOf(tier));
+    return { outputCap: 3000 * lv, rawCap: rawPerLevel * lv };
   }
 
   // ===== 0. LANGUAGE HELPERS FOR CHAT TRANSLATION =====
@@ -936,7 +938,7 @@
     const now = Number.isFinite(nowMs) ? nowMs : Date.now();
     const d = new Date(now);
     const nextResetMs = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1, 0, 0, 0);
-    const secToReset = Math.max(0, Math.floor((nextResetMs - now) / 1000));
+    const secToReset = Math.max(0, Math.ceil((nextResetMs - now) / 1000));
 
     const ghStartToday = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 17, 0, 0);
     const ghEndToday = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 18, 0, 0);
@@ -960,7 +962,7 @@
     }
 
     const maxDrinkCyclesBeforeReset = Math.max(0, Math.ceil((secToReset - secToEdReady) / 600));
-    return { secToReset, goldenActive, secToGolden, secToEdReady, maxDrinkCyclesBeforeReset };
+    return { now, nextResetMs, secToReset, goldenActive, secToGolden, secToEdReady, maxDrinkCyclesBeforeReset };
   }
 
   // ===== 3. FORMULA SERANGAN =====
@@ -1005,6 +1007,7 @@
     const mCapital = capitalLost ? 0.9 : 1.0;
     const buffMult = (1 + bMilitary + bNationalism + bKd) * mCapital;
 
+    const xpMultiplier = opts.goldenActive ? 2 : 1;
     const blocks10 = Math.ceil(energy / 10);
     const weaponsBurned = blocks10 * w10;
     const blocks40 = Math.floor(energy / 40);
@@ -1019,14 +1022,14 @@
       const minCrit = Math.max(1, Math.floor(mean * 0.9 * 1.5));
       const maxCrit = Math.max(1, Math.floor(mean * 1.1 * 1.5));
       const expected = mean * 1.025;
-      const xp = blocks10 * COMBAT_XP_WEAPON[tier];
+      const xp = blocks10 * COMBAT_XP_WEAPON[tier] * xpMultiplier;
       const unitPrice = toNum(weaponPrices[tier], 0);
       const weaponCostGold = unitPrice * weaponsBurned;
       return {
         tier,
         mTier,
         count: weaponsBurned,
-        energyUsed: blocks10 * 10,
+        energyUsed: energy,
         baseMean,
         mean,
         minNormal,
@@ -1049,7 +1052,7 @@
       const minNormal = blocks40 > 0 ? Math.max(1, Math.floor(mean * 0.9)) : 0;
       const maxNormal = blocks40 > 0 ? Math.max(1, Math.floor(mean * 1.1)) : 0;
       const expected = mean * 1.025;
-      const xp = blocks40 * 4 * COMBAT_XP_HEAVY[tier];
+      const xp = blocks40 * 4 * COMBAT_XP_HEAVY[tier] * xpMultiplier;
       const unitPrice = toNum(heavyPrices[tier], 0);
       const costGold = unitPrice * heavyBurned;
       return {
@@ -1543,10 +1546,8 @@
     else if (expPct >= 75 || hoursToFull <= 24) stage = 'IMMINENT';
     else if (expPct >= 45 || hoursToFull <= 48) stage = 'BUILDING';
 
-    // Gold reserve obligated right now
-    let goldReserveNow = 0;
-    if (stage === 'READY' || stage === 'IMMINENT') goldReserveNow = goldCost;
-    else if (stage === 'BUILDING') goldReserveNow = Math.ceil(goldCost * Math.min(1, expPct / 100));
+    // EXP affects readiness only. The next level always costs the full amount.
+    const goldReserveNow = goldCost;
 
     return {
       companyId: comp.id || '',
@@ -1596,14 +1597,21 @@
       const qty = sites.reduce((n, site) => n + site.qty[i], 0);
       const book = books[item + ':T1'] || books[item];
       const offers = (book?.orders || []).filter(o => (!owner || o.sellerId !== owner) && !mine.has(o.id))
-        .map(o => ({ price: landedPrice(o, country), units: o.remaining }))
+        .map(o => ({ price: landedPrice(o, country), units: o.remaining, order: o }))
         .filter(o => o.price > 0 && Number.isFinite(o.price) && o.units > 0)
         .sort((a,b) => a.price - b.price);
       let missing = qty, cost = 0;
       for (const o of offers) {
         if (!missing) break;
         const take = Math.min(o.units, missing);
-        cost += ceilCent(take * o.price);
+        const order = o.order;
+        if (order.apiLandedGold > 0 || order.isTaxFreeForViewer) {
+          cost += ceilCent(take * o.price);
+        } else {
+          const base = roundCent(take * order.priceGold);
+          const rate = Number.isFinite(order.importRate) ? order.importRate : country.importRate;
+          cost += base + calcMoneyTaxGold(base, rate);
+        }
         missing -= take;
       }
       return { item, qty, missing, hasPrice: offers.length > 0, cost: missing ? null : ceilCent(cost) };
@@ -1613,14 +1621,36 @@
     return { sites, rows, fee, goods, total: goods == null ? null : ceilCent(fee + goods) };
   }
 
+  // One T1 weapon from our own mine and factory. Both steps share daily fatigue.
+  function weaponDrinkLimit({ ironRate, weaponRate, price, exportRate, threshold, scale, worked }) {
+    if (!(ironRate > 0 && weaponRate > 0 && price > 0 && exportRate >= 0 && exportRate <= 1)) return null;
+    const recipe = getRawInputForProduct('WEAPON', 'T1');
+    const energyPerWeapon = recipe.unitsPerOutput / ironRate + 1 / weaponRate;
+    const revenue = price * (1 - exportRate) / energyPerWeapon;
+    const limit = calcOvertimeMarginEnergy(revenue, 0.1, 1, threshold, scale);
+    const current = revenue * marginalEfficiencyAt(worked, threshold, scale);
+    return { limit, price, margin: calcMarginPct(current - 0.1, current) };
+  }
+
+  function recoveryPerMinute(region, government, hospitalPct) {
+    const indexes = region?.infrastructure?.indexes;
+    const index = key => Math.min(10, Math.max(0, toNum(indexes?.[key], 0))) / 10;
+    const health = 0.5 * index('health') * index('electricity') * calcCrownMultiplier(region?.city?.rank);
+    const ideology = extractIdeology(government) || extractIdeology(region?.state);
+    return 1 + health + (ideology.includes('CONSERV') ? 0.25 : 0) + toNum(hospitalPct, 0) / 100;
+  }
+
   // One session covers at most six refills. Spend current energy first.
   function drinkPlan({ stock, capacity, energy, spare, timers, affordable, regen = 1, limited = false }) {
     let room = Math.floor(spare - energy);
     let wait = timers.secToEdReady;
     const slots = [];
     while (wait < timers.secToReset && room > 0) {
-      const elapsed = slots.length ? 600 : wait;
-      const free = Math.min(capacity, Math.floor(elapsed * regen / 60));
+      const start = slots.length ? wait - 600 : 0;
+      const goldenStart = timers.goldenActive ? timers.secToGolden - 3600 : timers.secToGolden;
+      const bonus = Number.isFinite(goldenStart)
+        ? Math.max(0, Math.min(wait, goldenStart + 3600) - Math.max(start, goldenStart)) : 0;
+      const free = Math.min(capacity, Math.floor((wait - start + bonus) * regen / 60));
       room -= free;
       const qty = Math.min(capacity - free, room);
       if (qty <= 0) break;
@@ -1629,7 +1659,9 @@
       wait += 600;
     }
     const need = slots.slice(0,6).reduce((n, s) => n + s.qty, 0);
+    const dailyDeficit = Math.max(0, slots.reduce((n, slot) => n + slot.qty, 0) - stock);
     const target = limited ? slots[0]?.qty || 0 : need;
+    const sessionDeficit = Math.max(0, need - stock);
     const buy = Math.min(Math.max(0, Math.floor(affordable || 0)), Math.max(0, target - stock));
     let left = stock + buy;
     let next = null, stopAt = null;
@@ -1639,13 +1671,14 @@
       left -= slot.qty;
     }
 
-    return { buy, need, next, stopAt, first: slots[0]?.qty || 0, use: Math.min(stock + buy, slots[0]?.qty || 0),
+    return { buy, need, next, stopAt, sessionDeficit, dailyDeficit, first: slots[0]?.qty || 0, use: Math.min(stock + buy, slots[0]?.qty || 0),
       limited, short: stock + buy < target };
   }
 
   // Protect reserves before allocating liquid gold.
   function calcCashflowPricingAdvisor(opts) {
-    const reserve = opts.includeFactoryUpgrade ? opts.rawUpgradeStatus?.goldReserveNow || 0 : 0;
+    const reserve = opts.includeFactoryUpgrade
+      ? opts.rawUpgradeStatus?.goldCost ?? opts.rawUpgradeStatus?.goldReserveNow ?? 0 : 0;
     const convoy = opts.convoy === undefined ? 0 : opts.convoy;
     const balance = convoy == null ? null : Math.round((opts.goldNow - opts.nextTrainCostGold - reserve - convoy) * 100) / 100;
     return {
@@ -2120,7 +2153,8 @@
     calcTrainingDurationSec,
     calcTrainingSleepPlan,
     clampToWakeTimeIfSleeping,
-    convoyRecipes, convoyBudget, drinkPlan,
+    convoyRecipes, convoyBudget, drinkPlan, recoveryPerMinute,
+    weaponDrinkLimit,
     chooseSale, contractBudget, parseContractQuote,
     factoryInputCost,
     playerCountry,
@@ -2141,7 +2175,7 @@
   pageWin.__PARLAMENTUM_HELPER_LOADED__ = true;
 
   const Core = (typeof globalThis !== 'undefined' && globalThis.ParlamentumHelperCore) || window.ParlamentumHelperCore;
-  const VERSION = '1.13.1';
+  const VERSION = '1.14.0';
   const STORAGE_KEY = 'parlamentum_helper_prefs_v1';
   const HEADERS_KEY = 'parlamentum_helper_auth_hdrs_v2';
   const TR_CACHE_KEY = 'parlamentum_helper_tr_cache_v1';
@@ -2451,7 +2485,7 @@
     allowNightEdu: prefs.allowNightEdu !== undefined ? Boolean(prefs.allowNightEdu) : true,
     trainDayFocus: prefs.trainDayFocus || 'auto', // 'auto' | 'strength_first' | 'economy_first' | 'education_first' | 'anti_idle'
     includeFactoryUpgrade: prefs.includeFactoryUpgrade !== undefined ? Boolean(prefs.includeFactoryUpgrade) : true,
-    minOvertimeMarginPct: Core.toNum(prefs.minOvertimeMarginPct, 20),
+    minOvertimeMarginPct: Core.toNum(prefs.simulationMarginPct, 1),
     trainNotifyEnabled: Boolean(prefs.trainNotifyEnabled),
     domScrapedDrinks: Core.toNum(prefs.lastKnownDrinks, null),
     domScrapedLocalBalance: Core.toNum(prefs.lastKnownLocalBalance, null),
@@ -4429,7 +4463,9 @@
         const citizenId = me.citizenStateId || me.citizenState?.id;
         if (citizenId) statesToFetch.add(citizenId);
       }
-      const { rawCompany, mfgCompany, mfgList } = resolveSelectedCompanies();
+      const { rawCompany, mfgCompany, mfgList, rawList } = resolveSelectedCompanies();
+      const iron = rawList.find(c => c.produces === 'IRON_RAW');
+      if (iron) queueRegion(iron.regionId, iron.region);
       for (const c of mfgList.filter(isContractFactory)) queueRegion(c.regionId, c.region);
       if (rawCompany) queueRegion(rawCompany.regionId, rawCompany.region);
       if (mfgCompany) queueRegion(mfgCompany.regionId, mfgCompany.region);
@@ -4595,7 +4631,7 @@
     const effectiveExportTaxRate = rawExportTaxRate;
     const effectiveImportTaxRate = country.importRate;
 
-    function rateForCompany(company, regionObj, stateObj, levelOverride) {
+    function rateForCompany(company, regionObj, stateObj, levelOverride, productionTax = prodTaxRate) {
       if (!company) return null;
       const isRaw = Core.isCompanyRaw(company);
       const compLevel =
@@ -4617,7 +4653,7 @@
       const isSocialism = ideology.includes('SOCIAL');
       const capitalLost = Core.extractCapitalLost(stateObj);
       const isOwner = !me.id || company.ownerId === me.id;
-      const storageCaps = Core.calcCompanyStorageCap(isRaw, compLevel);
+      const storageCaps = Core.calcCompanyStorageCap(isRaw, compLevel, tier, company.produces);
 
       return {
         company,
@@ -4647,7 +4683,7 @@
           mCrowd,
           mPioneer,
           capitalLost,
-          productionTaxRate: prodTaxRate,
+          productionTaxRate: productionTax,
           isOwner,
           productionShareRate: Core.bpsToRate(company.productionShareBps, 1)
         })
@@ -4777,8 +4813,6 @@
       scale
     });
 
-    const conservativeStopE = econ.overtimeGuard?.conservativeMarginStopE || 0;
-    const simSafeMargin = runSim(rawRate, workEnergyToday, Math.max(0, conservativeStopE - workEnergyToday));
 
     const rawProducedStock = Core.toNum(rawCompany?.producedStock, 0);
     const rawOutputCap = rawRate?.storageCaps?.outputCap || 1;
@@ -4793,7 +4827,7 @@
 
     // Live Primary Owned Factory EXP, exact official upgrade cost & burn, and ETA to 100% EXP
     // Tracks highest-priority owned RAW factory, or MFG factory if player only owns MFG
-    const upgradeTargetCompany = rawCompany || mfgCompany || null;
+    const upgradeTargetCompany = [rawCompany, mfgCompany].find(c => c && (!c.ownerId || c.ownerId === me.id)) || null;
     const upgradeTargetWf = upgradeTargetCompany?.id ? state.workforceByCompanyId[upgradeTargetCompany.id] : null;
     const rawUpgradeStatus = Core.calcCompanyUpgradeStatus({
       company: upgradeTargetCompany,
@@ -4817,7 +4851,7 @@
           unitNetSellGold: econ.raw.netSellPrice,
           upgradeCostGold: effUpgradeRawGold,
           upgradeBurnRaw: effUpgradeRawBurn,
-          rawOpportunityPrice: rawPriceGold,
+          rawOpportunityPrice: econ.raw.netSellPrice,
           economySkill,
           education,
           level
@@ -4848,7 +4882,9 @@
     const weaponPrices = {};
     for (const t of Core.TIERS) weaponPrices[t] = state.globalBook[`WEAPON:${t}`]?.bestAsk || 0;
 
+    const timers = Core.calcGameTimers(Date.now(), me.lastEnergyDrinkAt);
     const combat = Core.calcCombatTable({
+      goldenActive: timers.goldenActive,
       level: level + Core.toNum(state.combatWhatIfLv, 0),
       strength: strength + Core.toNum(state.combatWhatIfStr, 0),
       energy: combatEnergy,
@@ -4861,7 +4897,6 @@
       weaponPrices
     });
 
-    const timers = Core.calcGameTimers(Date.now(), me.lastEnergyDrinkAt);
     const activeTraining = getActiveTraining(me);
 
     // Smart sleep-aware training schedule planner (exact official duration formula)
@@ -4945,7 +4980,7 @@
       }
     }
 
-    const planAt = Date.now();
+    const planAt = timers.now;
     const fresh = key => state.endpointStatus[key]?.ok && planAt - state.endpointStatus[key].at < 180000;
     const priceReady = Boolean(fresh('me') && fresh('globalMarket') && me.gold != null && me.energy != null);
     const listingsKnown = Boolean(fresh('globalMine'));
@@ -4967,7 +5002,7 @@
       if (Number.isFinite(hours) && (!firstSale || hours < firstSale.hours))
         firstSale = { hours, name: Core.itemDisplayName(item.itemType || key.split(':')[0], item.tier) };
     }
-    const stockKnown = apiDrinks != null || ov.energyDrinks !== '' || state.drinkReadAt > planAt - 120000;
+    const stockKnown = apiDrinks != null || ov.energyDrinks !== '' || state.drinkReadAt > planAt - 180000;
     const advisor = Core.calcCashflowPricingAdvisor({
       convoy: priceReady ? convoyPlan.total : null,
       goldNow: liveGold, nextTrainCostGold: nextTrainChoice.costGold, edCostGold: 0.1,
@@ -4975,12 +5010,6 @@
       includeFactoryUpgrade: state.includeFactoryUpgrade, rawUpgradeStatus
     });
 
-    const freeCash = Math.max(0, advisor.balance || 0);
-    // Six refills at the World Bank rate of 0.10 gold per energy.
-    const limited = !listingsKnown || freeCash < energyMax * 6 * 0.1 || activeListingsTotalGold + stockValue > freeCash;
-    const drink = Core.drinkPlan({ stock: Math.floor(energyDrinks), capacity: energyMax, energy: liveEnergy,
-      spare: Math.max(0, conservativeStopE - workEnergyToday), timers, limited,
-      affordable: advisor.safeEdBuyCount, regen: (1 + convoy.fieldHospitalPct / 100) * (timers.goldenActive ? 2 : 1) });
     function queueFor(key, book) {
       const mine = myActiveListings.filter(o => Core.marketSlotKey(o) === key);
       return Core.calcMarketQueueStrategy(book, country, mine, me.id);
@@ -4990,6 +5019,38 @@
     const mfgQueue = queueFor(mfgSlotKey, mfgBook);
     econ.profitLeader = econ.bestPrimary;
     econ.bestPrimary = Core.chooseSale(econ, rawQueue, mfgQueue);
+    const guard = econ.overtimeGuard;
+    const integrated = econ.bestPrimary === 'INTEGRATED';
+    const routeStop = integrated ? guard.mfgMarginStopE : guard.rawMarginStopE;
+    const marginStop = Number.isFinite(routeStop) && ['RAW_DIRECT', 'INTEGRATED'].includes(econ.bestPrimary)
+      ? routeStop : 0;
+    const spare = Math.max(0, marginStop - workEnergyToday);
+    const simSafeMargin = runSim(rawRate, workEnergyToday, spare);
+    const iron = rawList.find(c => c.produces === 'IRON_RAW' && c.ownerId === me.id);
+    const arms = mfgList.find(c => c.produces === 'WEAPON' && c.tier === 'T1' && c.ownerId === me.id);
+    const mineRegion = getRegionDetailForId(iron?.regionId) || iron?.region;
+    const mineState = state.stateDetails[mineRegion?.stateId || mineRegion?.state?.id];
+    const mineGov = mineState?.state || mineState || mineRegion?.state;
+    const tax = mineRegion?.productionTaxBps ?? mineRegion?.state?.productionTaxBps ?? mineGov?.productionTaxBps;
+    const ironRate = rateForCompany(iron, mineRegion, mineGov, '', Core.bpsToRate(tax));
+    const armsRegion = getRegionDetailForId(arms?.regionId) || arms?.region;
+    const armsState = state.stateDetails[armsRegion?.stateId || armsRegion?.state?.id];
+    const armsRate = rateForCompany(arms, armsRegion, armsState?.state || armsState || armsRegion?.state, '');
+    const weaponPlan = tax == null || country.exportTaxBps == null ? null : Core.weaponDrinkLimit({
+      ironRate: ironRate?.estNetPer1E, weaponRate: armsRate?.estNetPer1E,
+      price: state.globalBook['WEAPON:T1']?.bestAsk, exportRate: liveExportTaxRate,
+      threshold, scale, worked: workEnergyToday
+    });
+    const weaponStop = weaponPlan?.limit || 0;
+    const freeCash = Math.max(0, advisor.balance || 0);
+    const limited = !listingsKnown || activeListingsTotalGold + stockValue > freeCash;
+    const regionState = state.stateDetails[userRegion?.stateId || userRegion?.state?.id];
+    const regen = Core.recoveryPerMinute(userRegion, regionState?.state || regionState, convoy.fieldHospitalPct);
+    const plan = { stock: Math.floor(energyDrinks), capacity: energyMax, energy: liveEnergy,
+      spare: Math.max(0, weaponStop - workEnergyToday), timers, limited, affordable: advisor.safeEdBuyCount, regen };
+    const drink = Core.drinkPlan(plan);
+    const afterReset = Core.drinkPlan({ ...plan, energy: 0, spare: weaponStop, limited: false,
+      timers: Core.calcGameTimers(timers.nextResetMs) });
 
     const hasOverride = Object.entries(ov).some(([k, v]) =>
       k === 'isPremium' || k === 'combatNationalism' ? v !== 'auto' : v !== ''
@@ -5020,7 +5081,7 @@
       trainingPlan,
       trainOptions,
       nextTrainChoice,
-      advisor, convoyPlan, drink, planAt, stockKnown, firstSale, listingsKnown, priceReady, stockValue,
+      advisor, convoyPlan, drink, afterReset, marginStop, weaponPlan, regen, stockKnown, firstSale, listingsKnown, priceReady, stockValue,
       rawQueue, mfgQueue, contractFactories,
       rawList,
       mfgList,
@@ -5234,36 +5295,49 @@
 
   function renderDrinkPlan(s) {
     const a = s.advisor, p = s.drink;
-    const clock = sec => formatWibClock(s.planAt + sec * 1000);
+    const clock = sec => formatWibClock(s.timers.now + sec * 1000);
+    const reset = formatWibClock(s.timers.nextResetMs);
     const ready = s.timers.secToEdReady;
     const blocked = !s.stockKnown ? 'Cek stok di Dashboard atau isi Stok minuman di simulasi.'
       : !s.priceReady ? 'Tekan Perbarui untuk mengecek kas dan harga pasar.'
       : s.convoyPlan.total == null ? 'Harga konvoi belum lengkap. Cek rincian di Laba.'
-      : state.edCostGold !== 0.1 ? 'Kembalikan biaya energi ke 0,10 di Laba untuk saran beli aktual.'
-      : s.econ.bestPrimary === 'UNKNOWN' ? 'Cek pabrik dan harga jual di Laba.'
-      : s.econ.bestPrimary === 'HOLD' ? 'Harga jual belum menutup biaya energi.'
-      : p.stopAt === ready ? 'Isi otomatis akan melewati batas margin. Simpan stok sampai reset ' + clock(s.timers.secToReset) + '.'
-      : !p.need ? 'Pakai energi gratis dulu. Cek lagi saat reset ' + clock(s.timers.secToReset) + '.'
-      : s.storage.rawShiftsUntilFull < 1 ? 'Pindahkan atau olah stok agar satu giliran muat.' : '';
-    const title = blocked ? 'Tunda pembelian' : p.buy ? 'Beli ' + fmtInt(p.buy) + ' minuman · ' + fmtEmas(p.buy / 10)
+      : !s.weaponPlan ? 'Perbarui data tambang besi, pabrik Senjata T1, harga dan pajak.'
+      : p.stopAt === ready ? 'Isi otomatis akan melewati batas margin. Simpan stok sampai reset ' + reset + '.'
+      : !s.weaponPlan.limit ? 'Harga Senjata T1 belum memenuhi margin 1% pada efisiensi penuh.'
+      : !p.need ? 'Pakai energi gratis dulu. Cek lagi saat reset ' + reset + '.' : '';
+    const title = blocked ? 'Tunda pembelian' : p.buy ? 'Beli sekarang ' + fmtInt(p.buy) + ' minuman · ' + fmtEmas(p.buy / 10)
       : p.short ? 'Tunggu kas masuk' : s.energyDrinks < p.need ? 'Pakai stok dulu' : 'Stok cukup untuk sesi ini';
     const gap = Math.max(0, Math.max(0, p.first - s.energyDrinks) / 10 - a.balance);
     const sale = s.firstSale;
-    const next = p.short && gap > 0.001 ? 'Perlu tambahan ' + fmtEmas(gap)
-      : p.next != null ? 'Cek lagi ' + (p.next ? clock(p.next) : 'sekarang') : 'Cek setelah reset ' + clock(s.timers.secToReset);
+    const next = p.short ? 'Setelah kas masuk'
+      : p.next != null ? 'Cek lagi ' + (p.next ? clock(p.next) : 'sekarang') : 'Cek setelah reset ' + reset;
+    const showReset = s.stockKnown && s.priceReady && s.convoyPlan.total != null &&
+      s.afterReset.need > 0 && (!p.need || p.stopAt === ready);
+    const refill = showReset ? s.afterReset : p;
+    const deficit = refill.sessionDeficit;
+    const quote = qty => fmtInt(qty) + ' · ' + fmtEmas(qty / 10);
     const safety = p.stopAt == null ? '' : ' Berhenti sebelum ' + clock(p.stopAt) + ' agar isi otomatis tidak melewati batas margin.';
-    return `<div class="card"><div class="eyebrow">Minuman · sesi 1 jam${s.hasOverride ? ' · simulasi' : ''}</div>
+    return `<div class="card"><div class="eyebrow">Minuman · besi sendiri → Senjata T1${s.hasOverride ? ' · simulasi' : ''}</div>
       <strong class="gold">${esc(title)}</strong>
+      ${s.weaponPlan ? pair('Harga T1 · margin saat ini', fmtEmas(s.weaponPlan.price) + ' · ' + fmtDec(s.weaponPlan.margin, 2) + '%') +
+        pair('Sisa pada margin ≥ 1%', fmtInt(Math.max(0, s.weaponPlan.limit - s.workEnergyToday)) + ' energi') : ''}
+      ${s.stockKnown ? pair('Stok minuman', fmtInt(s.energyDrinks)) : ''}
+      ${showReset || (!blocked && deficit > p.buy) ? pair(showReset ? 'Kurang untuk 1 jam setelah reset' : 'Kurang untuk 1 jam',
+        deficit ? quote(deficit) : 'Stok cukup') : ''}
+      ${!blocked && p.dailyDeficit > 0 ? pair('Total perlu dibeli hingga batas 1%', quote(p.dailyDeficit)) : ''}
+      ${!blocked && p.dailyDeficit > a.safeEdBuyCount ? pair('Maksimum dari kas bebas', quote(a.safeEdBuyCount), 'warn') : ''}
+      ${showReset ? pair('Bisa dibeli dari kas saat ini', quote(refill.buy)) : ''}
+      ${!blocked && p.short && gap > 0 ? pair('Tambahan untuk isi pertama', fmtEmas(gap), 'warn') : ''}
       ${pair('Kas setelah cadangan', a.balance == null ? '—' : fmtEmas(a.balance), a.balance < 0 ? 'neg' : '')}
       ${pair('Dagangan belum cair', s.listingsKnown ? fmtEmas(a.listed) : 'Belum terbaca')}
       ${!blocked ? pair('Beli berikutnya', next) : ''}
       ${s.stockValue > 0 && p.limited ? pair('Stok hasil pabrik', fmtEmas(s.stockValue)) : ''}
       <div class="tiny">${esc(blocked || ((s.liveEnergy ? 'Kerja dulu dengan ' + fmtInt(s.liveEnergy) + ' energi. ' : '') +
-        (p.use ? 'Minum ' + (ready ? clock(ready) : 'saat siap') + ' (±' + fmtInt(p.use) + '), langsung kerja. Ulang tiap 10 menit selama margin ≥ ' + state.minOvertimeMarginPct + '%.' : 'Pakai energi gratis sambil menunggu kas.') + safety))}</div>
+        (p.use ? 'Minum ' + (ready ? clock(ready) : 'saat siap') + ' (±' + fmtInt(p.use) + '), langsung kerja. Ulang tiap 10 menit selama margin T1 ≥ 1%.' : 'Pakai energi gratis sambil menunggu kas.') + safety))}</div>
       ${!blocked && p.limited && p.buy ? '<div class="tiny">Kas terbatas atau banyak modal di barang. Cukup beli untuk satu isi.</div>' : ''}
       ${!blocked && p.short && gap > a.listed && s.listingsKnown ? pair('Masih kurang jika semua laku', fmtEmas(gap - a.listed), 'warn') : ''}
       ${sale && (p.short || p.limited) ? pair('Antrean terpendek · ' + sale.name, sale.hours > 0 ? '±' + fmtDur(sale.hours * 3600) + ' sebelum giliran' : 'Di depan antrean') : ''}
-      <div class="tiny">${!blocked ? 'Estimasi tanpa roti, dengan pemulihan dasar dan bonus RS. ' : ''}${s.timers.goldenActive ? 'Jam emas aktif, utamakan energi gratis.' : ''}</div>
+      <div class="tiny">${showReset || !blocked ? 'Pembelian bertahap per jam. Total termasuk pembelian sekarang, dengan isi tiap 10 menit. Pemulihan dasar dan bonus ' + fmtDec(s.regen, 2) + ' energi/menit, tanpa roti. ' : ''}${s.timers.goldenActive ? 'Jam emas aktif, utamakan energi gratis.' : ''}</div>
       <button data-jump-tab="profit">Cek kas dan konvoi</button></div>`;
   }
 
@@ -5271,7 +5345,7 @@
     const { sims, storage, rawUpgradeStatus: up, rawUpgrade: gain } = s;
     const raw = Core.itemDisplayName(s.rawItemType);
     const product = Core.itemDisplayName(s.mfgItemType, s.mfgTier);
-    const stop = s.econ.overtimeGuard.conservativeMarginStopE;
+    const stop = s.marginStop;
     const spare = Math.max(0, Math.floor(stop - s.workEnergyToday));
     const line = (name, sim) => `<tr><td>${esc(name)}</td><td class="r">${fmtInt(sim.addEnergy)}</td>
       <td class="r">${fmtInt(sim.netUnits)}</td><td class="r">${fmtInt(sim.workXp)}</td></tr>`;
@@ -5282,7 +5356,6 @@
       ${meter(s.workEnergyToday / s.threshold * 100)}
       <div class="pair tiny"><span>${fmtInt(s.workEnergyToday)} / ${fmtInt(s.threshold)} energi</span>
         <span>Efisiensi ${fmtPct(s.curMarginalEff)} · ${s.stockKnown ? fmtInt(s.energyDrinks) : '—'} minuman</span></div>
-      ${s.rawRate && s.econ.bestPrimary !== 'UNKNOWN' ? pair(`Sisa pada margin ≥ ${state.minOvertimeMarginPct}%`, `${fmtInt(spare)} energi`, spare ? 'pos' : 'warn') : ''}
       ${s.rawRate ? pair(`${raw} per giliran penuh`, `${fmtInt(sims.oneShift.netUnits)} unit`) : ''}
       ${s.mfgRate ? pair(`${product} per giliran penuh`, `${fmtInt(sims.mfgOneShift.netUnits)} unit`) : ''}
       </div>
@@ -5299,11 +5372,12 @@
       ${s.rawRate ? `<details class="fold"><summary>Produksi ${esc(raw)} dan lembur</summary>
         <div class="row">${numberField('inp-ed-val', 'Target energi hari ini', s.effectiveCustomEnergy)}
           ${numberField('inp-ed-stock', 'Stok minuman', s.energyDrinks)}
-          ${numberField('inp-min-ot-margin', 'Margin minimum (%)', state.minOvertimeMarginPct)}</div>
+          ${numberField('inp-min-ot-margin', 'Simulasi margin (%)', state.minOvertimeMarginPct)}</div>
         <table><thead><tr><th>Periode</th><th class="r">Energi</th><th class="r">Unit bersih</th><th class="r">XP</th></tr></thead>
           <tbody>${line('Satu giliran', sims.oneShift)}${line('Sisa normal', sims.remainToCap)}
           ${line('Sehari penuh', sims.fullFreshCap)}${line('Semua minuman', sims.allEd)}
-          ${line('Sampai target', sims.custom)}${line('Batas margin', sims.safeMargin)}</tbody></table>
+          ${line('Sampai target', sims.custom)}${line('Sisa energi pada margin ≥ ' + state.minOvertimeMarginPct + '%', sims.safeMargin)}</tbody></table>
+        <div class="tiny">${s.marginStop ? 'Batas harian untuk ' + esc(s.econ.bestPrimary === 'INTEGRATED' ? product : raw) + ' sekitar ' + fmtInt(s.marginStop) + ' energi.' : 'Belum ada tambahan energi yang memenuhi target pada harga saat ini.'}</div>
         <div class="tiny">Pajak produksi ${fmtPct(s.taxes.prodTaxRate, 2)} · ${fmtInt(sims.custom.lostToOvertime)} unit hilang akibat lembur pada target ini.</div>
         ${s.chainCompatible ? pair('Jika diolah sehari penuh', `${fmtInt(sims.chainFullCap.mfgProduced)} ${product}`) +
           pair('Energi bahan / olahan', `${fmtInt(sims.chainFullCap.rawEnergy)} / ${fmtInt(sims.chainFullCap.mfgEnergy)}`) +
@@ -5319,7 +5393,8 @@
         ${pair('Kekurangan di gudang', `${fmtInt(up.burnStockShortfall)} unit`)}
         ${gain ? `${pair('Tambahan per hari', `${fmtInt(gain.extraUnitsPerDay)} unit · ${fmtEmas(gain.extraGoldPerDay)}`)}
           ${pair('Balik modal', Number.isFinite(gain.paybackDays) ? fmtDec(gain.paybackDays, 1) + ' hari' : '—')}
-          <div class="row">${numberField('inp-up-raw-g', 'Biaya emas', s.effUpgradeRawGold)}${numberField('inp-up-raw-b', 'Biaya bahan', s.effUpgradeRawBurn)}</div>` : ''}
+          <div class="row">${numberField('inp-up-raw-g', 'Simulasi emas', s.effUpgradeRawGold)}${numberField('inp-up-raw-b', 'Simulasi bahan', s.effUpgradeRawBurn)}</div>
+          <div class="tiny">Simulasi hanya untuk balik modal. Cadangan memakai biaya level berikutnya.</div>` : ''}
       </details>` : ''}`;
   }
 
@@ -5543,6 +5618,9 @@
         ${pair('Latihan ' + s.nextTrainChoice.label, fmtEmas(s.nextTrainChoice.costGold))}
         <label class="toggle-line">Cadangkan biaya naik level pabrik<input id="chk-inc-upgrade" type="checkbox" ${state.includeFactoryUpgrade ? 'checked' : ''}></label>
         ${pair('Cadangan pabrik', fmtEmas(a.reserve))}
+        ${state.includeFactoryUpgrade && s.rawUpgradeStatus ? pair(s.rawUpgradeStatus.companyName + ' → Lv ' + s.rawUpgradeStatus.nextLevel,
+          fmtInt(s.rawUpgradeStatus.burnRawUnits) + ' ' + s.rawUpgradeStatus.burnItemName) +
+          '<div class="tiny">Emas penuh untuk satu kenaikan level. Bahan disiapkan terpisah. Biaya pembelian bahan tambahan belum dipotong.</div>' : ''}
         ${pair('Cadangan konvoi', s.convoyPlan.total == null ? 'Belum lengkap' : fmtEmas(s.convoyPlan.total))}
         ${a.balance == null ? 'Perbarui harga sebelum belanja.' : pair(a.balance < 0 ? 'Kekurangan' : 'Sisa kas', fmtEmas(Math.abs(a.balance)), a.balance < 0 ? 'neg' : 'pos')}
         ${pair('Batas beli minuman · 0,10 emas', a.safeEdBuyCount == null ? '—' : fmtInt(a.safeEdBuyCount))}
@@ -6380,7 +6458,7 @@
         renderUI();
       } else if (el.id === 'inp-min-ot-margin') {
         state.minOvertimeMarginPct = Math.max(0, Math.min(80, Core.toNum(el.value, 20)));
-        savePrefs({ minOvertimeMarginPct: state.minOvertimeMarginPct });
+        savePrefs({ simulationMarginPct: state.minOvertimeMarginPct });
         renderUI();
       } else if (el.id === 'inp-combat-e') {
         state.combatCustomEnergy = Math.max(10, Core.toNum(el.value, 300));
