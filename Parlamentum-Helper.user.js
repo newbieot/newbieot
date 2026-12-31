@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Parlamentum Helper — Hitung Hasil, Untung, Serangan & Terjemah Chat
 // @namespace    https://posnew.com/tools
-// @version      1.16.1
+// @version      1.17.0
 // @description  Edisi Loki_NEL untuk Besi dan Senjata T1. Laba, batas upah 7 hari, pajak negara, antrean pasar, latihan WIB, serangan dan terjemahan.
 // @author       Ikhsan Radiansyah (PosNew Hub)
 // @match        https://parlamentum.org/*
@@ -10,9 +10,14 @@
 // @run-at       document-start
 // @grant        GM_xmlhttpRequest
 // @grant        GM.xmlHttpRequest
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM.getValue
+// @grant        GM.setValue
 // @grant        unsafeWindow
 // @connect      translate.googleapis.com
 // @connect      api.mymemory.translated.net
+// @connect      api.imgbb.com
 // @noframes
 // ==/UserScript==
 /* eslint-disable no-var */
@@ -562,6 +567,33 @@
     const f = Math.max(1, toNum(threshold, 12500));
     const k = Math.max(1, toNum(scale, 6250));
     return Math.floor(f + k * (rev / reqRev - 1));
+  }
+
+  function getImgBbDirectUrl(value) {
+    const match = String(value || '').match(/https:\/\/i\.ibb\.co\/[^\s<>"'\[\]()]+/i);
+    if (!match) return '';
+    try {
+      const url = new URL(match[0].replace(/&amp;/g, '&'));
+      if (url.protocol !== 'https:' || url.hostname !== 'i.ibb.co' || url.pathname === '/') return '';
+      url.hash = '';
+      return url.href.replace(/[()]/g, c => c === '(' ? '%28' : '%29');
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function insertPressImageMarkdown(body, cursor, url, alt) {
+    const direct = getImgBbDirectUrl(url);
+    if (!direct) return null;
+    const index = Math.max(0, Math.min(body.length, cursor));
+    const before = body.slice(0, index);
+    const after = body.slice(index);
+    const gap = '\n\n';
+    const left = before ? gap.slice(Math.min(2, before.match(/\n*$/)[0].length)) : '';
+    const right = after ? gap.slice(Math.min(2, after.match(/^\n*/)[0].length)) : gap;
+    const label = String(alt || 'Ilustrasi artikel').replace(/[\r\n]+/g, ' ').replace(/[[\]\\]/g, '\\$&');
+    const insert = left + '![' + label + '](' + direct + ')' + right;
+    return { body: before + insert + after, caret: before.length + insert.length };
   }
 
   /**
@@ -2346,6 +2378,7 @@
     calcTrainingDurationSec,
     calcTrainingSleepPlan,
     clampToWakeTimeIfSleeping,
+    getImgBbDirectUrl, insertPressImageMarkdown,
     convoyItems, readStores, warPlan, convoyRecipes, convoyBudget, drinkPlan, calcRuthlessStop, buildRuthlessStopIcs, breadRations, midnightForEvent, recoveryPerMinute,
     weaponDrinkLimit,
     chooseSale, contractBudget, parseContractQuote,
@@ -2368,7 +2401,7 @@
   pageWin.__PARLAMENTUM_HELPER_LOADED__ = true;
 
   const Core = (typeof globalThis !== 'undefined' && globalThis.ParlamentumHelperCore) || window.ParlamentumHelperCore;
-  const VERSION = '1.16.1';
+  const VERSION = '1.17.0';
   const STORAGE_KEY = 'parlamentum_helper_prefs_v1';
   const HEADERS_KEY = 'parlamentum_helper_auth_hdrs_v2';
   const TR_CACHE_KEY = 'parlamentum_helper_tr_cache_v1';
@@ -3677,6 +3710,357 @@
     return outLines.join('\n');
   }
 
+  const PRESS_IMGBB_KEY = 'pressImgBbKey';
+  let sessionImgBbKey = '';
+  let pressImagePanel = null;
+
+  async function readImgBbKey() {
+    if (typeof GM_getValue === 'function') return await GM_getValue(PRESS_IMGBB_KEY, '');
+    if (typeof GM !== 'undefined' && typeof GM.getValue === 'function') return await GM.getValue(PRESS_IMGBB_KEY, '');
+    return sessionImgBbKey;
+  }
+
+  async function storeImgBbKey(value) {
+    if (typeof GM_setValue === 'function') {
+      await GM_setValue(PRESS_IMGBB_KEY, value);
+      return true;
+    }
+    if (typeof GM !== 'undefined' && typeof GM.setValue === 'function') {
+      await GM.setValue(PRESS_IMGBB_KEY, value);
+      return true;
+    }
+    sessionImgBbKey = value;
+    return false;
+  }
+
+  function uploadPressImage(file, key) {
+    return new Promise((resolve, reject) => {
+      const send = typeof GM_xmlhttpRequest === 'function' ? GM_xmlhttpRequest
+        : typeof GM !== 'undefined' && GM.xmlHttpRequest ? GM.xmlHttpRequest.bind(GM) : null;
+      if (!send) {
+        reject(new Error('Pengelola userscript tidak mendukung unggahan. Pakai tautan langsung ImgBB.'));
+        return;
+      }
+      const body = new FormData();
+      body.append('image', file, file.name || 'ilustrasi-artikel.png');
+      const endpoint = new URL('https://api.imgbb.com/1/upload');
+      endpoint.searchParams.set('key', key);
+      const networkError = () => reject(new Error('Tidak bisa menghubungi ImgBB. Periksa koneksi dan izin userscript.'));
+      try {
+        const request = send({
+          method: 'POST', url: endpoint.href, data: body, anonymous: true, timeout: 45000,
+          onload(response) {
+            let result;
+            try { result = JSON.parse(response.responseText); } catch (_) {}
+            const url = Core.getImgBbDirectUrl(result?.data?.image?.url || result?.data?.url);
+            if (response.status >= 200 && response.status < 300 && result?.success && url) {
+              resolve(url);
+            } else if ([401, 403].includes(response.status) || /\bkey\b/i.test(result?.error?.message || '')) {
+              reject(new Error('API key ditolak ImgBB. Periksa kuncinya dan coba lagi.'));
+            } else {
+              reject(new Error('ImgBB gagal menerima gambar' + (response.status ? ' (HTTP ' + response.status + ')' : '') + '.'));
+            }
+          },
+          onerror: networkError, ontimeout: networkError, onabort: networkError
+        });
+        request?.catch?.(networkError);
+      } catch (_) {
+        networkError();
+      }
+    });
+  }
+
+  function attachPressImagePanel() {
+    const editor = document.querySelector('[data-testid="editor-console"]');
+    const toolbar = editor?.querySelector('[data-testid="editor-toolbar"]');
+    if (pressImagePanel && (!pressImagePanel.host.isConnected || pressImagePanel.host.parentElement !== toolbar?.parentElement)) {
+      pressImagePanel.dispose();
+      pressImagePanel = null;
+    }
+    if (!toolbar || pressImagePanel || !location.pathname.startsWith('/press/')) return;
+    const draftPath = location.pathname;
+    const bodySelector = 'textarea[data-testid="article-body"], [data-testid="article-visual"][contenteditable="true"]';
+    const host = document.createElement('div');
+    host.id = 'ph-press-imgbb';
+    const panel = host.attachShadow({ mode: 'open' });
+    panel.innerHTML = `<style>
+      :host{display:block;color:#e7edf5;font:14px/1.4 system-ui,sans-serif}
+      details{padding:8px 12px;border-bottom:1px solid #344052;background:#131d29}
+      summary{padding:4px 0;cursor:pointer;font-weight:700}
+      p{margin:6px 0;color:#b7c3d4}
+      .row{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:8px 0}
+      button,.file{box-sizing:border-box;min-height:36px;border:1px solid #546881;border-radius:6px;
+        background:#1a2a3c;color:inherit;font:inherit;padding:7px 10px;cursor:pointer}
+      button:disabled{opacity:.55;cursor:default}
+      button.primary{border-color:#b1853d;color:#ffe0a0}
+      .file{position:relative;display:inline-flex;align-items:center}
+      .file input{position:absolute;inset:0;opacity:0;width:100%;cursor:pointer}
+      .file:focus-within,button:focus-visible{outline:2px solid #ffe0a0}
+      input[type=text],input[type=password]{box-sizing:border-box;min-width:0;width:100%;padding:8px;
+        border:1px solid #546881;border-radius:6px;background:#0d1520;color:inherit;font:inherit}
+      .field{display:grid;gap:4px;flex:1 1 200px;min-width:0}
+      img{display:block;max-width:100%;max-height:160px;object-fit:contain}
+      a{color:#f2ca80}
+      .config{padding:0;background:transparent;border:0;font-size:13px}
+      .config summary{font-weight:500}
+      [hidden]{display:none}
+    </style>
+    <details id="image-panel">
+      <summary>Gambar ImgBB</summary>
+      <p>Salin gambar lalu tempel di isi artikel, atau pilih file.</p>
+      <div class="row">
+        <label class="file">Pilih gambar<input id="image-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/tiff,image/avif"></label>
+        <label class="field">Tautan langsung atau embed ImgBB<input id="image-link" type="text" autocomplete="off" placeholder="https://i.ibb.co/…"></label>
+      </div>
+      <div id="preview" hidden>
+        <img id="preview-image" alt="Pratinjau gambar">
+        <p id="image-info"></p>
+        <label class="field">Deskripsi gambar (opsional)<input id="image-alt" type="text" maxlength="200"></label>
+        <div class="row">
+          <button type="button" class="primary" id="insert-body">Sisipkan ke artikel</button>
+          <button type="button" id="insert-cover">Jadikan sampul</button>
+          <button type="button" id="discard-image">Batal</button>
+        </div>
+      </div>
+      <p id="image-status" role="status" aria-live="polite"></p>
+      <details id="imgbb-setup" class="config">
+        <summary>Atur API key ImgBB</summary>
+        <div class="row">
+          <label class="field">API key<input id="imgbb-key" type="password" autocomplete="off" spellcheck="false"></label>
+          <button type="button" id="save-key">Simpan kunci</button>
+          <button type="button" id="forget-key" hidden>Hapus kunci</button>
+          <a href="https://api.imgbb.com/" target="_blank" rel="noopener noreferrer">Ambil kunci ImgBB</a>
+        </div>
+        <p id="key-status"></p>
+      </details>
+    </details>`;
+    const field = id => panel.getElementById(id);
+    const disclosure = field('image-panel');
+    const link = field('image-link');
+    const chooser = field('image-file');
+    const preview = field('preview-image');
+    const status = field('image-status');
+    const insertBody = field('insert-body');
+    const insertCover = field('insert-cover');
+    const discard = field('discard-image');
+    const keyInput = field('imgbb-key');
+    const keyStatus = field('key-status');
+    const forgetKey = field('forget-key');
+    const coverInput = () => editor.querySelector('input[data-testid="article-cover"]');
+    const controller = new AbortController();
+    let source = null;
+    let objectUrl = '';
+    let caret = null;
+    let busy = false;
+
+    function revokePreview() {
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      objectUrl = '';
+    }
+
+    function rememberCaret(surface) {
+      if (!surface?.matches(bodySelector)) return;
+      if (surface.tagName === 'TEXTAREA') {
+        caret = { surface, position: surface.selectionEnd, value: surface.value };
+        return;
+      }
+      const selection = window.getSelection();
+      if (!selection?.rangeCount) return;
+      const range = selection.getRangeAt(0);
+      if (!surface.contains(range.commonAncestorContainer)) return;
+      const bookmark = range.cloneRange();
+      bookmark.collapse(false);
+      caret = { surface, range: bookmark };
+    }
+
+    function renderSource() {
+      field('preview').hidden = !source;
+      if (source) preview.src = source.url || objectUrl;
+      else preview.removeAttribute('src');
+      field('image-info').textContent = source?.file ? source.file.name + ' · ' + fmtInt(Math.ceil(source.file.size / 1024)) + ' KB' : '';
+      insertBody.textContent = source?.file ? 'Unggah & sisipkan' : 'Sisipkan ke artikel';
+      insertCover.textContent = source?.file ? 'Unggah sebagai sampul' : 'Jadikan sampul';
+      insertBody.disabled = !source || busy;
+      insertCover.disabled = !source || busy || !coverInput();
+      discard.disabled = link.disabled = chooser.disabled = busy;
+    }
+
+    function stage(file) {
+      if (busy) return;
+      disclosure.open = true;
+      if (!/^image\/(?:png|jpeg|webp|gif|bmp|tiff|avif)$/i.test(file.type) || file.size === 0) {
+        status.textContent = 'Gunakan gambar PNG, JPEG, WebP, GIF, BMP, TIFF, atau AVIF.';
+        return;
+      }
+      if (file.size > 32 * 1024 * 1024) {
+        status.textContent = 'Ukuran gambar melebihi batas ImgBB 32 MB.';
+        return;
+      }
+      revokePreview();
+      source = { file };
+      objectUrl = URL.createObjectURL(file);
+      link.value = '';
+      field('image-alt').value = '';
+      status.textContent = 'Periksa gambar sebelum mengunggahnya ke ImgBB.';
+      renderSource();
+    }
+
+    function clearSource() {
+      revokePreview();
+      source = null;
+      chooser.value = '';
+      link.value = '';
+      field('image-alt').value = '';
+      renderSource();
+    }
+
+    function insertImage(url) {
+      const surface = editor.querySelector(bodySelector);
+      const alt = field('image-alt').value.trim() || 'Ilustrasi artikel';
+      if (!surface) return false;
+      if (surface.tagName === 'TEXTAREA') {
+        const position = caret?.surface === surface && caret.value === surface.value ? caret.position : surface.selectionEnd;
+        const next = Core.insertPressImageMarkdown(surface.value, position, url, alt);
+        if (!next || next.body.length > (surface.maxLength > 0 ? surface.maxLength : 20000)) return false;
+        setReactInputValue(surface, next.body);
+        surface.focus();
+        surface.setSelectionRange(next.caret, next.caret);
+        return true;
+      }
+
+      surface.focus();
+      const selection = window.getSelection();
+      if (!selection) return false;
+      let range = caret?.surface === surface && caret.range && surface.contains(caret.range.startContainer) ? caret.range : null;
+      if (!range) {
+        range = document.createRange();
+        range.selectNodeContents(surface);
+        range.collapse(false);
+      }
+      selection.removeAllRanges();
+      selection.addRange(range);
+      const imageCount = () => Array.from(surface.querySelectorAll('img')).filter(img => img.src === url).length;
+      const before = imageCount();
+      const tag = document.createElement('img');
+      tag.src = url;
+      tag.alt = alt;
+      try {
+        const data = new DataTransfer();
+        data.setData('text/html', '<p>' + tag.outerHTML + '</p>');
+        surface.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+      } catch (_) {
+        return false;
+      }
+      return imageCount() > before;
+    }
+
+    async function apply(where) {
+      if (!source || busy || (where === 'cover' && !coverInput())) return;
+      busy = true;
+      renderSource();
+      try {
+        let url = source.url;
+        if (source.file) {
+          const key = keyInput.value.trim() || await readImgBbKey();
+          if (!key) {
+            field('imgbb-setup').open = true;
+            keyInput.focus();
+            status.textContent = 'Masukkan API key ImgBB untuk mengunggah gambar ini.';
+            return;
+          }
+          status.textContent = 'Mengunggah ke ImgBB…';
+          url = await uploadPressImage(source.file, key);
+          if (!host.isConnected || draftPath !== location.pathname) return;
+          revokePreview();
+          source = { url };
+          link.value = url;
+        }
+
+        if (where === 'cover') {
+          const cover = coverInput();
+          if (!cover) return;
+          setReactInputValue(cover, url);
+          status.textContent = 'Gambar dipasang sebagai sampul.';
+        } else if (insertImage(url)) {
+          status.textContent = 'Gambar disisipkan ke artikel.';
+        } else {
+          status.textContent = 'Editor belum menerima gambar. Tautannya sudah siap. Pilih Markdown lalu coba Sisipkan lagi dan cek batas 20.000 karakter.';
+          return;
+        }
+        clearSource();
+      } catch (error) {
+        status.textContent = error instanceof Error ? error.message : 'Ada masalah saat menyiapkan gambar.';
+      } finally {
+        busy = false;
+        if (host.isConnected) renderSource();
+      }
+    }
+
+    async function updateKeyStatus() {
+      try {
+        const key = await readImgBbKey();
+        forgetKey.hidden = !key;
+        keyStatus.textContent = key ? 'Kunci tersedia di pengelola userscript.' : 'Kunci diperlukan untuk mengunggah file baru.';
+      } catch (_) {
+        keyStatus.textContent = 'Kunci tersimpan belum bisa dibaca. Masukkan untuk unggahan ini.';
+      }
+    }
+
+    field('save-key').addEventListener('click', async () => {
+      const value = keyInput.value.trim();
+      if (!value) { keyStatus.textContent = 'Masukkan API key terlebih dahulu.'; return; }
+      try {
+        const persisted = await storeImgBbKey(value);
+        keyInput.value = '';
+        await updateKeyStatus();
+        if (!persisted) keyStatus.textContent = 'Kunci tersedia sampai halaman dimuat ulang.';
+      } catch (_) { keyStatus.textContent = 'Kunci belum tersimpan. Kunci masih bisa dipakai untuk unggahan ini.'; }
+    });
+    forgetKey.addEventListener('click', async () => {
+      try {
+        await storeImgBbKey('');
+        keyInput.value = '';
+        await updateKeyStatus();
+      } catch (_) { keyStatus.textContent = 'Kunci belum berhasil dihapus.'; }
+    });
+
+    for (const eventName of ['keyup', 'pointerup', 'focusout', 'input']) {
+      editor.addEventListener(eventName, event => rememberCaret(event.target.closest?.(bodySelector)), { signal: controller.signal });
+    }
+    editor.addEventListener('paste', event => {
+      const surface = event.target.closest?.(bodySelector);
+      if (!surface || !event.clipboardData) return;
+      const image = Array.from(event.clipboardData.files).find(file => file.type.startsWith('image/')) ||
+        Array.from(event.clipboardData.items).find(item => item.kind === 'file' && item.type.startsWith('image/'))?.getAsFile();
+      if (!image) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (busy) return;
+      rememberCaret(surface);
+      stage(image);
+      disclosure.scrollIntoView({ block: 'nearest' });
+    }, { capture: true, signal: controller.signal });
+    chooser.addEventListener('change', () => {
+      if (chooser.files[0]) stage(chooser.files[0]);
+      chooser.value = '';
+    });
+    link.addEventListener('input', () => {
+      revokePreview();
+      const url = Core.getImgBbDirectUrl(link.value);
+      source = url ? { url } : null;
+      status.textContent = link.value && !url ? 'Pakai Direct link (i.ibb.co) atau kode embed dari ImgBB.' : '';
+      renderSource();
+    });
+    insertBody.addEventListener('click', () => apply('body'));
+    insertCover.addEventListener('click', () => apply('cover'));
+    discard.addEventListener('click', () => { clearSource(); status.textContent = ''; });
+    field('imgbb-setup').addEventListener('toggle', () => {
+      if (field('imgbb-setup').open) updateKeyStatus();
+    });
+    toolbar.after(host);
+    pressImagePanel = { host, dispose() { controller.abort(); revokePreview(); host.remove(); } };
+  }
+
   function attachArticleEditorTranslator() {
     const editorConsole = document.querySelector('section[data-testid="editor-console"]');
     const titleInput = document.querySelector('input[data-testid="article-title"]');
@@ -4468,6 +4852,7 @@
       .forEach((inp) => {
         attachComposerToolbar(inp);
       });
+    attachPressImagePanel();
     attachArticleEditorTranslator();
     attachArticleTranslator();
     attachArticleCommentsTranslator();
@@ -4480,6 +4865,7 @@
       if (
         cur.id === 'parlamentum-helper-host' ||
         cur.id === 'ph-global-convoy' ||
+        cur.id === 'ph-press-imgbb' ||
         cur.classList?.contains('ph-tr-line') ||
         cur.classList?.contains('ph-msg-host') ||
         cur.classList?.contains('ph-composer-bar') ||
