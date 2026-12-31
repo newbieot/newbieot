@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Parlamentum Helper — Hitung Hasil, Untung, Serangan & Terjemah Chat
 // @namespace    https://posnew.com/tools
-// @version      1.15.2
+// @version      1.16.0
 // @description  Edisi Loki_NEL untuk Besi dan Senjata T1. Laba, batas upah 7 hari, pajak negara, antrean pasar, latihan WIB, serangan dan terjemahan.
 // @author       Ikhsan Radiansyah (PosNew Hub)
 // @match        https://parlamentum.org/*
@@ -1678,27 +1678,106 @@
     return 1 + health + (ideology.includes('CONSERV') ? 0.25 : 0) + toNum(hospitalPct, 0) / 100;
   }
 
-  // Buy for every usable refill before reset or the margin stop. Spend current energy first.
-  function drinkPlan({ stock, capacity, energy, spare, timers, affordable, regen = 1, limited = false, reserveBars = 0 }) {
-    let room = Math.floor(spare - energy);
-    let wait = timers.secToEdReady, fraction = 0;
-    const slots = [];
-    while (wait < timers.secToReset && room > 0) {
-      const start = slots.length ? wait - 600 : 0;
-      const goldenStart = timers.goldenActive ? timers.secToGolden - 3600 : timers.secToGolden;
-      const bonus = Number.isFinite(goldenStart)
-        ? Math.max(0, Math.min(wait, goldenStart + 3600) - Math.max(start, goldenStart)) : 0;
-      const recovered = fraction + (wait - start + bonus) * regen / 60;
-      const free = Math.min(capacity, Math.floor(recovered + 1e-8));
-      fraction = Math.max(0, recovered - free);
-      room -= free;
-      const qty = Math.min(capacity - free, room);
-      if (qty <= 0) break;
-      slots.push({ wait, qty, partial: qty < capacity - free });
-      room -= qty;
-      wait += 600;
+  function breadRations(stock, remaining) {
+    const rations = [];
+    for (let tier = 5; tier >= 1 && rations.length < remaining; tier--) {
+      const count = Math.min(stock[tier - 1] || 0, remaining - rations.length);
+      for (let i = 0; i < count; i++) rations.push(tier * 10);
     }
-    const need = slots.reduce((n, s) => n + s.qty, 0);
+    return rations;
+  }
+
+  function midnightForEvent(now, offsetMin, sleepMinutes = 30) {
+    const day = 86400000;
+    const offset = offsetMin * 60000;
+    const today = Math.floor((now + offset) / day) * day - offset;
+    return now < today + sleepMinutes * 60000 ? today : today + day;
+  }
+
+  function sleepWindow(dayStart, sleepMin, wakeMin, eventNight) {
+    const crossesMidnight = wakeMin <= sleepMin;
+    const midnight = dayStart + (crossesMidnight ? 86400000 : 0);
+    const wakeMs = midnight + wakeMin * 60000;
+    const sleepStartMs = eventNight?.midnight === midnight && eventNight.sleep < wakeMs
+      ? eventNight.sleep : dayStart + sleepMin * 60000;
+    return { sleepStartMs, wakeMs };
+  }
+
+  // Plan refills in order so that bread reduces drinks only when it can be eaten.
+  function drinkPlan({ stock, capacity, energy, spare, timers, affordable, regen = 1, limited = false,
+    reserveBars = 0, bread = [], breadReady = 0, until = timers.secToReset, eventMeals = breadReady > 0 }) {
+    const end = Math.min(timers.secToReset, until);
+    const rations = [...bread];
+    const reservedBreadEnergy = breadReady < end ? rations.reduce((sum, value) => sum + value, 0) : 0;
+    const goldenStart = timers.goldenActive ? timers.secToGolden - 3600 : timers.secToGolden;
+    const slots = [];
+    let room = Math.floor(spare - energy);
+    let consumed = 0, breadEnergy = 0, firstBreadAt = null, pauseAt = null;
+    let lastWork = 0, fraction = 0;
+    let ready = timers.secToEdReady;
+    // A meal can be taken during the drink cooldown, including just before reset.
+    let wait = rations.length ? Math.min(ready, Math.max(0, breadReady)) : ready;
+    let tailMeal = false;
+    let eventMealPending = eventMeals && reservedBreadEnergy > 0;
+    while (wait < end && room > 0) {
+      const bonus = Number.isFinite(goldenStart)
+        ? Math.max(0, Math.min(wait, goldenStart + 3600) - Math.max(lastWork, goldenStart)) : 0;
+      const recovered = fraction + (wait - lastWork + bonus) * regen / 60;
+      const free = Math.min(capacity, Math.floor(recovered + 1e-8));
+      const eventMeal = eventMealPending && wait >= breadReady;
+      // At the event, spend passive energy in a shift before eating so the bar has room.
+      const barSpace = eventMeal ? capacity : capacity - free;
+      const productionRoom = room - free;
+      const beforeEvent = eventMealPending && wait < breadReady;
+      const passiveUntilEvent = beforeEvent ? Math.min(capacity, Math.floor((breadReady - wait) * regen / 60)) : 0;
+      if (beforeEvent && productionRoom - barSpace < reservedBreadEnergy + passiveUntilEvent) {
+        // A full refill here would take the margin room reserved for tonight's bread.
+        pauseAt = wait;
+        wait = breadReady;
+        continue;
+      }
+      if (productionRoom <= 0) break;
+      if (eventMeal) eventMealPending = false;
+      let food = 0;
+      if (wait >= breadReady && rations.length) {
+        const mealSpace = Math.min(barSpace, productionRoom);
+        for (let i = 0; i < rations.length;) {
+          if (food + rations[i] > mealSpace) { i++; continue; }
+          food += rations[i];
+          rations.splice(i, 1);
+          consumed++;
+        }
+        if (food) {
+          breadEnergy += food;
+          firstBreadAt ??= wait;
+        }
+      }
+      // Bread has no cooldown. During an event, work between batches and finish the
+      // ration before using drinks, so a refill doesn't take room earmarked for bread.
+      if (eventMeals && food && rations.some(value => value <= productionRoom - food) && wait + 1 < end) {
+        room -= free + food;
+        lastWork = wait;
+        fraction = Math.max(0, recovered - free);
+        wait++;
+        continue;
+      }
+      const missing = barSpace - food;
+      const qty = wait >= ready ? Math.min(missing, productionRoom - food) : 0;
+      if (qty > 0) slots.push({ wait, qty, partial: qty < missing });
+      if (wait >= ready) ready = wait + 600;
+      if (free || qty || food) {
+        lastWork = wait;
+        fraction = Math.max(0, recovered - free);
+        room -= free + food + qty;
+      }
+      wait = eventMealPending ? Math.min(ready, breadReady) : ready;
+      // If drinks are blocked until after the cutoff, use any remaining bread within it.
+      if (!tailMeal && wait >= end && lastWork < end - 1 && rations.length && room > 0 && breadReady < end) {
+        wait = end - 1;
+        tailMeal = true;
+      }
+    }
+    const need = slots.reduce((n, slot) => n + slot.qty, 0);
     const reserve = capacity * reserveBars;
     const target = need + reserve;
     const dailyDeficit = Math.max(0, target - stock);
@@ -1711,7 +1790,8 @@
       left -= slot.qty;
     }
 
-    return { buy, need, reserve, next, stopAt, dailyDeficit, first: slots[0]?.qty || 0, use: Math.min(stock + buy, slots[0]?.qty || 0),
+    return { buy, need, reserve, next, stopAt, dailyDeficit, first: slots[0]?.qty || 0, firstAt: slots[0]?.wait ?? null,
+      use: Math.min(stock + buy, slots[0]?.qty || 0), breadEnergy, consumed, firstBreadAt, pauseAt,
       limited, short: stock + buy < target };
   }
 
@@ -1789,7 +1869,6 @@
     const durEnv = opts.durEnv || {};
     const sleepMin = parseClockMinutes(opts.sleepTime, 22 * 60 + 30);
     const wakeMin = parseClockMinutes(opts.wakeTime, 6 * 60);
-    const sleepDurMin = wakeMin <= sleepMin ? 1440 - sleepMin + wakeMin : wakeMin - sleepMin;
     const autoTarget = (cur) => Math.max(10, Math.ceil((cur + 15) / 10) * 10);
     const targetEco =
       opts.targetEco !== null && opts.targetEco !== undefined && opts.targetEco !== ''
@@ -1808,13 +1887,12 @@
       const mod = ((shifted % 86400000) + 86400000) % 86400000;
       return shifted - mod - TZ_OFFSET_MS;
     };
-    const getWindow = (refMs) => {
+    const getWindow = refMs => {
       const day0 = localDayStartMs(refMs);
-      const prevSleep = day0 - 86400000 + sleepMin * 60000;
-      const prevWake = prevSleep + sleepDurMin * 60000;
-      if (refMs < prevWake) return { sleepStartMs: prevSleep, wakeMs: prevWake };
-      const todaySleep = day0 + sleepMin * 60000;
-      return { sleepStartMs: todaySleep, wakeMs: todaySleep + sleepDurMin * 60000 };
+      const prev = sleepWindow(day0 - 86400000, sleepMin, wakeMin, opts.eventNight);
+      if (refMs < prev.wakeMs) return prev;
+      const today = sleepWindow(day0, sleepMin, wakeMin, opts.eventNight);
+      return refMs < today.wakeMs ? today : sleepWindow(day0 + 86400000, sleepMin, wakeMin, opts.eventNight);
     };
 
     const labels = { strength: 'Kekuatan', economy: 'Ekonomi', education: 'Pendidikan' };
@@ -1982,12 +2060,13 @@
     const savedMinVsWorst =
       bestPlan && worstTrap ? Math.max(0, worstTrap.sleepIdleMin - bestPlan.sleepIdleMin) : 0;
 
+    const plannedSleepMinutes = (targetWakeMs - targetSleepStartMs) / 60000;
     // Find milestone Education level that covers the full sleep duration (within 10 min)
     let fullSleepEduLv = null;
     let fullSleepEduSec = 0;
     for (let lv = postStats.education + 1; lv <= postStats.education + 30; lv++) {
       const d = calcTrainingDurationSec({ ...durEnv, targetLevel: lv, education: lv - 1 });
-      if (d.finalSec >= (sleepDurMin - 10) * 60) {
+      if (d.finalSec >= (plannedSleepMinutes - 10) * 60) {
         fullSleepEduLv = lv;
         fullSleepEduSec = d.finalSec;
         break;
@@ -1995,7 +2074,7 @@
     }
 
     return {
-      sleepDurMin,
+      sleepDurMin: plannedSleepMinutes,
       planStartMs,
       sleepStartMs: targetSleepStartMs,
       wakeMs: targetWakeMs,
@@ -2021,7 +2100,7 @@
    * If a timestamp falls strictly inside the user's sleep window (sleepTime..wakeTime),
    * shifts it to the user's wakeTime so .ics calendar alarms NEVER wake them during sleep!
    */
-  function clampToWakeTimeIfSleeping(targetMs, sleepTimeStr, wakeTimeStr, tzOffsetMinutes = 420) {
+  function clampToWakeTimeIfSleeping(targetMs, sleepTimeStr, wakeTimeStr, tzOffsetMinutes = 420, eventNight) {
     if (!Number.isFinite(targetMs)) return { clampedMs: targetMs, wasSleeping: false, origMs: targetMs };
     const tzMs = (Number.isFinite(Number(tzOffsetMinutes)) ? Number(tzOffsetMinutes) : 420) * 60000;
     const sleepMin = parseClockMinutes(sleepTimeStr, 22 * 60 + 30);
@@ -2033,13 +2112,10 @@
     const shifted = targetMs + tzMs;
     const mod = ((shifted % 86400000) + 86400000) % 86400000;
     const day0 = shifted - mod - tzMs;
-    const windows = [
-      { start: day0 - 86400000 + sleepMin * 60000, end: day0 - 86400000 + (sleepMin + sleepDurMin) * 60000 },
-      { start: day0 + sleepMin * 60000, end: day0 + (sleepMin + sleepDurMin) * 60000 }
-    ];
-    for (const w of windows) {
-      if (targetMs > w.start && targetMs < w.end) {
-        return { clampedMs: w.end, wasSleeping: true, origMs: targetMs };
+    for (const dayStart of [day0 - 86400000, day0]) {
+      const window = sleepWindow(dayStart, sleepMin, wakeMin, eventNight);
+      if (targetMs > window.sleepStartMs && targetMs < window.wakeMs) {
+        return { clampedMs: window.wakeMs, wasSleeping: true, origMs: targetMs };
       }
     }
     return { clampedMs: targetMs, wasSleeping: false, origMs: targetMs };
@@ -2193,7 +2269,7 @@
     calcTrainingDurationSec,
     calcTrainingSleepPlan,
     clampToWakeTimeIfSleeping,
-    convoyItems, readStores, warPlan, convoyRecipes, convoyBudget, drinkPlan, recoveryPerMinute,
+    convoyItems, readStores, warPlan, convoyRecipes, convoyBudget, drinkPlan, breadRations, midnightForEvent, recoveryPerMinute,
     weaponDrinkLimit,
     chooseSale, contractBudget, parseContractQuote,
     factoryInputCost,
@@ -2215,7 +2291,7 @@
   pageWin.__PARLAMENTUM_HELPER_LOADED__ = true;
 
   const Core = (typeof globalThis !== 'undefined' && globalThis.ParlamentumHelperCore) || window.ParlamentumHelperCore;
-  const VERSION = '1.15.2';
+  const VERSION = '1.16.0';
   const STORAGE_KEY = 'parlamentum_helper_prefs_v1';
   const HEADERS_KEY = 'parlamentum_helper_auth_hdrs_v2';
   const TR_CACHE_KEY = 'parlamentum_helper_tr_cache_v1';
@@ -2518,6 +2594,8 @@
     wageFxMode: prefs.wageFxMode || 'fx_sell', // 'fx_sell' (jual Emas -> EUC) | 'mint' (Bank 10 EUC/g) | 'fx_buy' (beli Emas)
     selectedWorkforceCompanyId: prefs.selectedWorkforceCompanyId || '',
     nextTrainTargetStat: prefs.nextTrainTargetStat || 'auto', // 'auto' | 'economy' | 'education' | 'strength'
+    eventMidnight: Core.toNum(prefs.eventMidnight, 0),
+    eventSleepMinutes: [15, 30, 45, 60, 90, 120].includes(prefs.eventSleepMinutes) ? prefs.eventSleepMinutes : 30,
     sleepTime: prefs.sleepTime || '22:00',
     wakeTime: prefs.wakeTime || '05:10',
     targetEco: prefs.targetEco === undefined ? 190 : Core.toNum(prefs.targetEco, null),
@@ -4295,6 +4373,7 @@
   function scanChatDomNow() {
     if (location.pathname.startsWith('/contracts')) updateContractDraft(lastSnapshot);
     if (!document.body) return;
+    if (location.pathname === '/dashboard' && JSON.stringify(dashboardBread()) !== lastBreadBadge) scheduleRender();
     const marketHeader = globalMarketAnchor();
     if (marketHeader) {
       const holding = marketHolding();
@@ -4655,6 +4734,53 @@
   }
 
   const planKey = id => 'supply:' + id;
+  function dashboardBread() {
+    const counter = document.querySelector('[data-testid="bread-today"]');
+    const quota = counter?.textContent.match(/(\d+)\s*\/\s*(\d+)/);
+    if (!quota) return null;
+    const [, left, limit] = quota.map(Number);
+    if (left > limit || limit < 1 || limit > 100) return null;
+    const stock = Core.TIERS.map(tier => {
+      const ration = document.querySelector('[data-testid="ration-' + tier + '"]');
+      const count = ration?.title.match(/(\d[\d.,]*)\s+(?:dimiliki|owned)\b/i)?.[1]
+        ?? ration?.innerText.split('\n').map(s => s.trim()).filter(Boolean)[1];
+      return count && /^\d[\d.,]*$/.test(count) ? Number(count.replace(/\D/g, '')) : null;
+    });
+    return stock.includes(null) ? null : { stock, left, limit };
+  }
+
+  let lastBreadBadge = '';
+  function readBreadSupply(playerId, now) {
+    const badge = location.pathname === '/dashboard' ? dashboardBread() : null;
+    const signature = JSON.stringify(badge);
+    lastBreadBadge = signature;
+    if (!playerId) return null;
+    const key = 'bread:' + playerId;
+    const saved = loadPrefs()[key];
+    if (badge) {
+      if (saved?.signature !== signature || now - saved.at >= 60000) {
+        savePrefs({ [key]: { ...badge, signature, at: now } });
+      }
+      return { ...badge, cached: false };
+    }
+    if (saved && now - saved.at < 1800000 && Math.floor(now / 86400000) === Math.floor(saved.at / 86400000)) {
+      return { ...saved, cached: true };
+    }
+    return null;
+  }
+
+  const eventSleepChoices = [15, 30, 45, 60, 90, 120].map(minutes => {
+    const time = String(Math.floor(minutes / 60)).padStart(2, '0') + '.' + String(minutes % 60).padStart(2, '0');
+    return [minutes, time];
+  });
+
+  function planEventNight(now) {
+    const midnight = state.eventMidnight;
+    const sleep = midnight + state.eventSleepMinutes * 60000;
+    // Keep the special sleep window through the morning, then return to the regular schedule.
+    return midnight && now >= midnight - 86400000 && now < midnight + 6 * 3600000 ? { midnight, sleep } : null;
+  }
+
   function readSupply(me, now) {
     const key = planKey(me.id);
     const saved = loadPrefs()[key] || {};
@@ -4732,6 +4858,15 @@
     const energyMax = Math.min(300, Math.max(100, liveEnergyMax || 100 + 5 * (level - 1)));
     const isPremium = ov.isPremium === 'yes' ? true : ov.isPremium === 'no' ? false : livePremium;
     const { threshold, scale } = Core.getFatigueParams(isPremium);
+    const timers = Core.calcGameTimers(Date.now(), me.lastEnergyDrinkAt);
+    const localTz = getLocalTzInfo();
+    const eventNight = planEventNight(timers.now);
+    const eventActive = Boolean(eventNight);
+    const breadSupply = readBreadSupply(me.id, timers.now);
+    const rations = breadSupply ? Core.breadRations(breadSupply.stock, breadSupply.left) : [];
+    const breadPower = rations.reduce((total, value) => total + value, 0);
+    const breadReady = eventActive ? Math.max(0, Math.ceil((eventNight.midnight - timers.now) / 1000)) : 0;
+    const until = eventActive ? Math.floor((eventNight.sleep - timers.now) / 1000) : timers.secToReset;
 
     const userRegion = getRegionDetailForId(me.regionId) || me.region;
     const country = Core.playerCountry(me, userRegion, state.stateDetails);
@@ -4895,7 +5030,6 @@
 
     const simRemainToCap = runSim(rawRate, workEnergyToday, remainToThreshold);
     const simFullFreshCap = runSim(rawRate, 0, threshold);
-    const simAllEd = runSim(rawRate, workEnergyToday, energyDrinks);
     const simCustom = runSim(rawRate, workEnergyToday, customAddEnergy);
     const simOneShift = runSim(rawRate, workEnergyToday, energyMax);
     const simMfgOneShift = runSim(mfgRate, workEnergyToday, energyMax);
@@ -4904,10 +5038,7 @@
       startEnergyToday: 0, addEnergy: threshold, shiftSize: energyMax, threshold, scale,
       rawRate, mfgRate, rawPerMfg: rawReq.unitsPerOutput, level
     });
-    const chainAllEd = Core.simulateIntegratedChain({
-      startEnergyToday: workEnergyToday, addEnergy: energyDrinks, shiftSize: energyMax, threshold, scale,
-      rawRate, mfgRate, rawPerMfg: rawReq.unitsPerOutput, level
-    });
+
 
     const curMarginalEff = Core.marginalEfficiencyAt(workEnergyToday, threshold, scale);
     const localRawBest = state.localAndFx.localBest[rawSlotKey]?.bestAskLocal || 0;
@@ -5010,7 +5141,6 @@
     const weaponPrices = {};
     for (const t of Core.TIERS) weaponPrices[t] = state.globalBook[`WEAPON:${t}`]?.bestAsk || 0;
 
-    const timers = Core.calcGameTimers(Date.now(), me.lastEnergyDrinkAt);
     const combat = Core.calcCombatTable({
       goldenActive: timers.goldenActive,
       level: level + Core.toNum(state.combatWhatIfLv, 0),
@@ -5029,7 +5159,6 @@
 
     // Smart sleep-aware training schedule planner (exact official duration formula)
     const userIdeology = Core.extractIdeology(userStateDetail);
-    const localTz = getLocalTzInfo();
     const trainingPlan = Core.calcTrainingSleepPlan({
       nowMs: Date.now(),
       tzOffsetMinutes: localTz.offsetMin,
@@ -5047,6 +5176,7 @@
       },
       sleepTime: state.sleepTime,
       wakeTime: state.wakeTime,
+      eventNight,
       targetEco: state.targetEco,
       targetEdu: state.targetEdu,
       targetStr: Math.max(strength + 50, 300),
@@ -5196,7 +5326,13 @@
     const regen = Core.recoveryPerMinute(userRegion, regionState?.state || regionState, convoy.fieldHospitalPct);
     const plan = { stock: Math.floor(energyDrinks), capacity: energyMax, energy: liveEnergy,
       spare: Math.max(0, weaponStop - workEnergyToday), reserveBars: 2, timers, limited, affordable: advisor.safeEdBuyCount, regen };
-    const drink = Core.drinkPlan(plan);
+    const drink = Core.drinkPlan({ ...plan, bread: rations, breadReady, until, eventMeals: eventActive });
+    const rationEnergy = energyDrinks + (eventActive ? drink.breadEnergy : breadPower);
+    const simAllEd = runSim(rawRate, workEnergyToday, rationEnergy);
+    const chainAllEd = Core.simulateIntegratedChain({
+      startEnergyToday: workEnergyToday, addEnergy: rationEnergy, shiftSize: energyMax, threshold, scale,
+      rawRate, mfgRate, rawPerMfg: rawReq.unitsPerOutput, level
+    });
 
     const hasOverride = Object.entries(ov).some(([k, v]) =>
       k === 'isPremium' || k === 'combatNationalism' ? v !== 'auto' : v !== ''
@@ -5225,6 +5361,7 @@
       timers,
       activeTraining,
       trainingPlan,
+      breadSupply, breadPower, eventNight,
       trainOptions,
       nextTrainChoice,
       advisor, convoyPlan, cfg, stock, war, deals, quotesReady, drink, marginStop, weaponPlan, regen, stockKnown, firstSale, listingsKnown, priceReady, stockValue,
@@ -5600,11 +5737,48 @@
     </details>`;
   }
 
+  function renderBreadPlan(s) {
+    const bread = s.breadSupply;
+    const p = s.drink;
+    const event = s.eventNight;
+    const shoppingHorizon = Math.min(s.timers.nextResetMs, event?.sleep || Infinity);
+    const eventEnabled = Boolean(event);
+    const zone = s.localTz.label;
+    const parts = bread ? bread.stock.map((count, i) => count ? fmtInt(count) + ' T' + (i + 1) : '').filter(Boolean) : [];
+    const midnight = eventEnabled ? formatWibClock(event.midnight, s.timers.now) : '';
+    const sleep = eventEnabled ? formatWibClock(event.sleep, s.timers.now) : '';
+    return `<div class="sep"></div>
+      ${pair('Stok roti', bread ? (parts.join(' · ') || '0') : 'Belum terbaca')}
+      ${bread ? pair('Jatah roti tersisa', bread.left + ' / ' + bread.limit + ' roti') : ''}
+      ${bread && s.breadPower ? pair('Energi roti dalam jatah', fmtInt(s.breadPower) + ' energi') : ''}
+      ${bread && p.breadEnergy ? pair('Roti dalam rencana produksi', p.consumed + ' roti · hemat ' + fmtInt(p.breadEnergy) + ' minuman', 'pos') : ''}
+      ${!bread || bread.cached ? '<div class="tiny"><a style="color:inherit" href="/dashboard">Buka Beranda</a> untuk membaca stok dan jatah roti' +
+        (bread ? ' terbaru.' : '. Estimasi memakai minuman dan pemulihan gratis.') + '</div>' : ''}
+      <label class="toggle-line">Malam event<input id="chk-night-event" type="checkbox" ${eventEnabled ? 'checked' : ''}></label>
+      ${eventEnabled ? selectField('sel-event-sleep', 'Tidur malam event (' + zone + ')', eventSleepChoices, state.eventSleepMinutes) +
+        '<div class="tiny">' + esc((s.timers.now < event.midnight ? 'Simpan roti sampai ' + midnight + '. ' : 'Roti untuk event sudah bisa dipakai. ') +
+          'Hitungan produksi malam ini berakhir ' + formatWibClock(shoppingHorizon, s.timers.now) + '. Jadwal latihan memakai jam tidur ' + sleep + '.') + '</div>' : ''}`;
+  }
+
+  function drinkAction(s, plan, clock, safety) {
+    const actions = [];
+    if (s.eventNight && s.timers.now >= s.eventNight.sleep) return 'Jendela produksi malam event sudah selesai.';
+    if (plan.breadEnergy) {
+      actions.push('Mulai makan roti ' + (plan.firstBreadAt ? clock(plan.firstBreadAt) : 'sekarang') +
+        ' setelah mengosongkan bar lewat produksi. Kerja di antara pengisian.');
+    }
+    if (plan.use && plan.stopAt !== plan.firstAt) {
+      actions.push('Minum ' + (plan.firstAt ? clock(plan.firstAt) : 'saat siap') + ' (±' + fmtInt(plan.use) +
+        '). Periksa ulang margin sebelum isi berikutnya.');
+    }
+    if (plan.pauseAt != null) actions.push('Jeda produksi ' + clock(plan.pauseAt) + ' untuk menyisakan energi kerja bagi roti event.');
+    return (actions.join(' ') || 'Pakai energi gratis dan simpan minuman.') + safety;
+  }
+
   function renderDrinkPlan(s) {
     const a = s.advisor, p = s.drink;
     const clock = sec => formatWibClock(s.timers.now + sec * 1000);
     const reset = formatWibClock(s.timers.nextResetMs);
-    const ready = s.timers.secToEdReady;
     const blocked = !s.stockKnown ? 'Cek stok di Dashboard atau isi Stok minuman di simulasi.'
       : !s.priceReady ? 'Tekan Perbarui untuk mengecek kas dan harga pasar.'
       : s.convoyPlan.total == null ? 'Harga konvoi belum lengkap. Cek rincian di Laba.'
@@ -5617,7 +5791,7 @@
     const next = p.short ? 'Setelah kas masuk' + (p.next != null ? ' · stok habis ' + clock(p.next) : '')
       : p.next != null ? 'Cek lagi ' + (p.next ? clock(p.next) : 'sekarang') : 'Cek setelah reset ' + reset;
     const safety = p.stopAt == null ? '' : ' Berhenti sebelum ' + clock(p.stopAt) + ' agar isi otomatis tidak melewati batas margin.';
-    return `<div class="card"><div class="eyebrow">Minuman sampai reset · besi sendiri → Senjata T1${s.hasOverride ? ' · simulasi' : ''}</div>
+    return `<div class="card"><div class="eyebrow">Rencana energi · besi sendiri → Senjata T1${s.hasOverride ? ' · simulasi' : ''}</div>
       <strong class="gold">${esc(title)}</strong>
       ${s.weaponPlan ? pair('Harga T1 · margin saat ini', fmtEmas(s.weaponPlan.price) + ' · ' + fmtDec(s.weaponPlan.margin, 2) + '%') +
         pair('Sisa pada margin ≥ 1%', fmtInt(Math.max(0, s.weaponPlan.limit - s.workEnergyToday)) + ' energi') : ''}
@@ -5630,12 +5804,12 @@
       ${pair('Dagangan belum cair', s.listingsKnown ? fmtEmas(a.listed) : 'Belum terbaca')}
       ${!blocked ? pair('Beli berikutnya', next) : ''}
       ${s.stockValue > 0 && p.limited ? pair('Stok hasil pabrik', fmtEmas(s.stockValue)) : ''}
-      <div class="tiny">${esc(blocked || (!p.need || p.stopAt === ready ? 'Jangan minum lagi hari ini. Simpan cadangan untuk besok.' : '') || ((s.liveEnergy ? 'Kerja dulu dengan ' + fmtInt(s.liveEnergy) + ' energi. ' : '') +
-        (p.use ? 'Minum ' + (ready ? clock(ready) : 'saat siap') + ' (±' + fmtInt(p.use) + '), langsung kerja. Ulang tiap 10 menit selama margin T1 ≥ 1%.' : 'Pakai energi gratis sambil menunggu kas.') + safety))}</div>
+      <div class="tiny">${esc(blocked || drinkAction(s, p, clock, safety))}</div>
       ${!blocked && p.short && gap > a.listed && s.listingsKnown ? pair('Masih kurang jika semua laku', fmtEmas(gap - a.listed), 'warn') : ''}
       ${sale && (p.short || p.limited) ? pair('Antrean terpendek · ' + sale.name, sale.hours > 0 ? '±' + fmtDur(sale.hours * 3600) + ' sebelum giliran' : 'Di depan antrean') : ''}
-      <div class="tiny">${!blocked ? 'Sisakan 2 bar untuk besok. Jika kas kurang, kebutuhan hari ini didahulukan. Pemulihan dasar dan bonus ' + fmtDec(s.regen, 2) + ' energi/menit, tanpa roti. ' : ''}${s.timers.goldenActive ? 'Jam emas aktif, utamakan energi gratis.' : ''}</div>
-      <button data-jump-tab="profit">Cek kas dan konvoi</button></div>`;
+      <div class="tiny">${!blocked ? 'Sisakan 2 bar untuk besok. Jika kas kurang, kebutuhan hari ini didahulukan. Pemulihan dasar dan bonus ' + fmtDec(s.regen, 2) + ' energi/menit. ' : ''}${s.timers.goldenActive ? 'Jam emas aktif, utamakan energi gratis.' : ''}</div>
+      <button data-jump-tab="profit">Cek kas dan konvoi</button>
+      ${renderBreadPlan(s)}</div>`;
   }
 
   function renderProdTab(s) {
@@ -5673,13 +5847,13 @@
           ${numberField('inp-min-ot-margin', 'Simulasi margin (%)', state.minOvertimeMarginPct)}</div>
         <table><thead><tr><th>Periode</th><th class="r">Energi</th><th class="r">Unit bersih</th><th class="r">XP</th></tr></thead>
           <tbody>${line('Satu giliran', sims.oneShift)}${line('Sisa normal', sims.remainToCap)}
-          ${line('Sehari penuh', sims.fullFreshCap)}${line('Semua minuman', sims.allEd)}
+          ${line('Sehari penuh', sims.fullFreshCap)}${line('Minuman + roti', sims.allEd)}
           ${line('Sampai target', sims.custom)}${line('Sisa energi pada margin ≥ ' + state.minOvertimeMarginPct + '%', sims.safeMargin)}</tbody></table>
         <div class="tiny">${s.marginStop ? 'Batas harian untuk ' + esc(s.econ.bestPrimary === 'INTEGRATED' ? product : raw) + ' sekitar ' + fmtInt(s.marginStop) + ' energi.' : 'Belum ada tambahan energi yang memenuhi target pada harga saat ini.'}</div>
         <div class="tiny">Pajak produksi ${fmtPct(s.taxes.prodTaxRate, 2)} · ${fmtInt(sims.custom.lostToOvertime)} unit hilang akibat lembur pada target ini.</div>
         ${s.chainCompatible ? pair('Jika diolah sehari penuh', `${fmtInt(sims.chainFullCap.mfgProduced)} ${product}`) +
           pair('Energi bahan / olahan', `${fmtInt(sims.chainFullCap.rawEnergy)} / ${fmtInt(sims.chainFullCap.mfgEnergy)}`) +
-          pair('Jika semua minuman dipakai', `${fmtInt(sims.chainAllEd.mfgProduced)} ${product}`) : ''}
+          pair('Jika minuman dan roti dipakai', `${fmtInt(sims.chainAllEd.mfgProduced)} ${product}`) : ''}
         ${pair('Faktor keahlian / industri', `×${fmtDec(s.rawRate.mSkill)} / ×${fmtDec(s.rawRate.mIndustry)}`)}
         ${pair('Faktor wilayah / pabrik', `×${fmtDec(s.rawRate.regionResMult)} / ×${fmtDec(s.rawRate.mCompany)}`)}
       </details>` : ''}
@@ -5753,6 +5927,7 @@
           <span class="card-title">Jadwal latihan · ${esc(tzLbl)}</span>
           <span class="badge ${effCls} num">Efisiensi ${fmtDec(bp.efficiencyPct, 0)}%</span>
         </div>
+        ${s.eventNight ? pair('Malam event · jam tidur', formatWibClock(s.eventNight.sleep)) : ''}
         ${s.activeTraining ? pair('Sedang latihan', `${s.activeTraining.label} · selesai ${formatWibClock(s.activeTraining.endsAtMs)}`) : ''}
         <div class="kpi-grid" style="margin-bottom:8px;">
           <div class="kpi">
@@ -5761,7 +5936,7 @@
             <div class="kpi-sub num">${fmtWibHm(first.startMs)} ${esc(tzLbl)} · ${fmtHmDuration(first.durationSec)}</div>
           </div>
           <div class="kpi">
-            <div class="kpi-label">${bp.reachedSleep ? `Slot Tidur (${esc(state.sleepTime)})` : 'Akhir Rangkaian'}</div>
+            <div class="kpi-label">${bp.reachedSleep ? `Slot Tidur (${fmtWibHm(tp.sleepStartMs)})` : 'Akhir Rangkaian'}</div>
             <div class="kpi-val sky" style="font-size:13px;">${esc(night.label)} ${night.targetLv}</div>
             <div class="kpi-sub num">${fmtWibHm(night.startMs)} → ${fmtWibHm(night.endMs)}</div>
           </div>
@@ -6364,7 +6539,7 @@
 
     const pushSleepSafeEvent = (rawMs, titleAwake, titleAfterSleep, descAwake) => {
       if (!Number.isFinite(rawMs)) return;
-      const cl = Core.clampToWakeTimeIfSleeping(rawMs, state.sleepTime, state.wakeTime, tzInfo.offsetMin);
+      const cl = Core.clampToWakeTimeIfSleeping(rawMs, state.sleepTime, state.wakeTime, tzInfo.offsetMin, s.eventNight);
       const minKey = Math.round(cl.clampedMs / 60000);
       if (seenMinKeys.has(minKey)) return;
       seenMinKeys.add(minKey);
@@ -6662,6 +6837,14 @@
       } else if (el.id === 'sel-next-train') {
         state.nextTrainTargetStat = el.value;
         savePrefs({ nextTrainTargetStat: el.value });
+        renderUI();
+      } else if (el.id === 'chk-night-event') {
+        state.eventMidnight = el.checked ? Core.midnightForEvent(Date.now(), getLocalTzInfo().offsetMin, state.eventSleepMinutes) : 0;
+        savePrefs({ eventMidnight: state.eventMidnight });
+        renderUI();
+      } else if (el.id === 'sel-event-sleep') {
+        state.eventSleepMinutes = Number(el.value);
+        savePrefs({ eventSleepMinutes: state.eventSleepMinutes });
         renderUI();
       } else if (el.id === 'inp-sleep-time') {
         state.sleepTime = el.value || '22:00';
