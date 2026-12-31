@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Parlamentum Helper — Hitung Hasil, Untung, Serangan & Terjemah Chat
 // @namespace    https://posnew.com/tools
-// @version      1.16.0
+// @version      1.16.1
 // @description  Edisi Loki_NEL untuk Besi dan Senjata T1. Laba, batas upah 7 hari, pajak negara, antrean pasar, latihan WIB, serangan dan terjemahan.
 // @author       Ikhsan Radiansyah (PosNew Hub)
 // @match        https://parlamentum.org/*
@@ -566,9 +566,9 @@
 
   /**
    * Builds RFC 5545 .ics calendar content for training completion & scheduled clicks
-   * with 2-minute early & on-time VALARM reminders.
+   * with on-time VALARM reminders.
    */
-  function buildTrainingIcsCalendar(events) {
+  function buildTrainingIcsCalendar(events, { name = 'Training Schedule', uidPrefix = 'ph-train' } = {}) {
     const pad2 = (n) => String(n).padStart(2, '0');
     const fmtUtc = (ms) => {
       const d = new Date(ms);
@@ -593,7 +593,7 @@
     const lines = [
       'BEGIN:VCALENDAR',
       'VERSION:2.0',
-      'PRODID:-//Parlamentum Helper//Training Schedule//ID',
+      'PRODID:-//Parlamentum Helper//' + name + '//ID',
       'CALSCALE:GREGORIAN',
       'METHOD:PUBLISH'
     ];
@@ -604,12 +604,13 @@
       const endMs = Number.isFinite(ev.endMs) ? ev.endMs : ev.startMs + 10 * 60000;
       lines.push(
         'BEGIN:VEVENT',
-        `UID:ph-train-${Math.round(ev.startMs)}-${i}@parlamentum-helper`,
+        `UID:${uidPrefix}-${Math.round(ev.startMs)}-${i}@parlamentum-helper`,
         `DTSTAMP:${stamp}`,
         `DTSTART:${fmtUtc(ev.startMs)}`,
         `DTEND:${fmtUtc(endMs)}`,
         `SUMMARY:${escIcs(ev.title)}`,
         `DESCRIPTION:${escIcs(ev.description || '')}`,
+        ...(ev.url ? ['URL:' + ev.url] : []),
         'BEGIN:VALARM',
         'ACTION:AUDIO',
         'TRIGGER;RELATED=START:PT0S',
@@ -624,7 +625,17 @@
       );
     }
     lines.push('END:VCALENDAR');
-    return lines.join('\r\n') + '\r\n';
+    const encoder = new TextEncoder();
+    return lines.map(line => {
+      let folded = '', used = 0;
+      for (const char of line) {
+        const size = encoder.encode(char).length;
+        if (used + size > 75) { folded += '\r\n '; used = 1; }
+        folded += char;
+        used += size;
+      }
+      return folded;
+    }).join('\r\n') + '\r\n';
   }
 
   function calcEconomics(opts) {
@@ -1678,6 +1689,72 @@
     return 1 + health + (ideology.includes('CONSERV') ? 0.25 : 0) + toNum(hospitalPct, 0) / 100;
   }
 
+  // Ruthless spends passive recovery and refills from the existing drink stock only.
+  function calcRuthlessStop({ timers, capacity, energy, spare, stock, reserve = 0, bread = 0,
+    regen, eventSleepMs, sessionEndMs }) {
+    if (!timers || ![timers.now, timers.secToReset, timers.secToEdReady, capacity, energy, spare, stock, regen]
+      .every(Number.isFinite) || capacity <= 0 || regen < 0) return null;
+    const { now, secToReset, secToEdReady, secToGolden, goldenActive } = timers;
+    const bufferedResult = (seconds, reason) => {
+      const limitMs = now + Math.max(0, seconds) * 1000;
+      const stopMs = Math.max(now, Math.floor((limitMs - 5 * 60000) / 60000) * 60000);
+      return { reason, limitMs, stopMs };
+    };
+    let end = secToReset;
+    let endReason = 'reset';
+    for (const [ms, reason] of [[eventSleepMs, 'sleep'], [sessionEndMs, 'session']]) {
+      if (Number.isFinite(ms) && (ms - now) / 1000 < end) {
+        end = (ms - now) / 1000;
+        endReason = reason;
+      }
+    }
+    if (end <= 0) return bufferedResult(0, endReason);
+    const room = Math.floor(spare - bread);
+    if (room <= 0 || energy > room) return bufferedResult(0, 'margin');
+    let used = energy;
+    let drinksLeft = Math.floor(stock);
+    const goldenStart = goldenActive ? secToGolden - 3600 : secToGolden;
+    const recovered = sec => {
+      const bonus = Number.isFinite(goldenStart)
+        ? Math.max(0, Math.min(sec, goldenStart + 3600) - Math.max(0, goldenStart)) : 0;
+      return Math.ceil((sec + bonus) * regen / 60);
+    };
+    function passiveLimit(checkAt) {
+      if (used + recovered(checkAt) <= room) return null;
+      let lo = 0, hi = Math.ceil(checkAt);
+      while (lo < hi) {
+        const mid = Math.floor((lo + hi) / 2);
+        if (used + recovered(mid) > room) hi = mid;
+        else lo = mid + 1;
+      }
+      return Math.min(checkAt, lo);
+    }
+    for (let refill = Math.max(0, secToEdReady); refill < end; refill += 600) {
+      const crossing = passiveLimit(refill);
+      if (crossing != null) return bufferedResult(crossing, 'margin');
+      if (drinksLeft <= 0) return bufferedResult(refill, 'stock');
+      const dose = Math.min(capacity, drinksLeft);
+      if (drinksLeft - dose < reserve) return bufferedResult(refill, 'reserve');
+      if (used + recovered(refill) + dose > room) return bufferedResult(refill, 'margin');
+      used += dose;
+      drinksLeft -= dose;
+    }
+    const crossing = passiveLimit(end);
+    return crossing != null && crossing < end ? bufferedResult(crossing, 'margin') : bufferedResult(end, endReason);
+  }
+
+  function buildRuthlessStopIcs(plan, details = '') {
+    if (!plan || !Number.isFinite(plan.stopMs)) return '';
+    const title = 'Matikan Mode Tanpa Ampun';
+    return buildTrainingIcsCalendar([{
+      startMs: plan.stopMs,
+      endMs: plan.stopMs + 5 * 60000,
+      title,
+      description: 'Buka Beranda Parlamentum dan pilih Hentikan pada Shiftmu.\n' + details,
+      url: 'https://parlamentum.org/dashboard'
+    }], { name: 'Stop Mode Tanpa Ampun', uidPrefix: 'ph-ruthless' });
+  }
+
   function breadRations(stock, remaining) {
     const rations = [];
     for (let tier = 5; tier >= 1 && rations.length < remaining; tier--) {
@@ -2269,7 +2346,7 @@
     calcTrainingDurationSec,
     calcTrainingSleepPlan,
     clampToWakeTimeIfSleeping,
-    convoyItems, readStores, warPlan, convoyRecipes, convoyBudget, drinkPlan, breadRations, midnightForEvent, recoveryPerMinute,
+    convoyItems, readStores, warPlan, convoyRecipes, convoyBudget, drinkPlan, calcRuthlessStop, buildRuthlessStopIcs, breadRations, midnightForEvent, recoveryPerMinute,
     weaponDrinkLimit,
     chooseSale, contractBudget, parseContractQuote,
     factoryInputCost,
@@ -2291,7 +2368,7 @@
   pageWin.__PARLAMENTUM_HELPER_LOADED__ = true;
 
   const Core = (typeof globalThis !== 'undefined' && globalThis.ParlamentumHelperCore) || window.ParlamentumHelperCore;
-  const VERSION = '1.16.0';
+  const VERSION = '1.16.1';
   const STORAGE_KEY = 'parlamentum_helper_prefs_v1';
   const HEADERS_KEY = 'parlamentum_helper_auth_hdrs_v2';
   const TR_CACHE_KEY = 'parlamentum_helper_tr_cache_v1';
@@ -4734,6 +4811,61 @@
   }
 
   const planKey = id => 'supply:' + id;
+  function readRuthlessDashboard() {
+    const dashboard = document.querySelector('[data-testid="dash-sheet"]');
+    if (!dashboard) return null;
+    const auto = document.querySelector('[data-testid="auto-active-WORK"]');
+    const active = /tanpa ampun|ruthless/i.test(auto?.textContent || '');
+    const toSeconds = clock => clock.split(':').reduce((seconds, part) => seconds * 60 + Number(part), 0);
+    const ends = active ? auto.innerText.match(/\b\d{1,2}:\d{2}:\d{2}\b/)?.[0] : null;
+    const refill = dashboard.querySelector('[data-testid="use-drink"]');
+    const remaining = refill?.innerText.match(/\b\d{1,2}:\d{2}\b/)?.[0];
+    const stock = refill?.innerText.match(/[×x]\s*([\d.,]+)/i)?.[1];
+    const fatigue = dashboard.querySelector('[data-testid="fatigue-meter"]');
+    const worked = fatigue?.querySelector('[role="meter"]')?.getAttribute('aria-valuenow')
+      ?? fatigue?.innerText.match(/(?:hari ini|today)\s+([\d.,]+)/i)?.[1];
+    const bar = dashboard.querySelector('[data-testid="energy-block"]');
+    const deficit = refill?.title.match(/(?:memakai|uses?)\s+([\d.,]+)/i)?.[1];
+    const energyReadout = bar?.innerText.match(/(?:^|\n)\s*(\d{1,3})\s*\/\s*(\d{1,3})(?:\s|$)/);
+    const parseCount = value => value != null ? Number(value.replace(/\D/g,'')) : null;
+    return {
+      active,
+      endsSec: ends ? toSeconds(ends) : null,
+      ready: remaining ? toSeconds(remaining) : (refill && /isi|fill|ready/i.test(refill.innerText) ? 0 : null),
+      stock: parseCount(stock),
+      worked: parseCount(worked),
+      energy: energyReadout ? Number(energyReadout[1]) : null,
+      deficit: parseCount(deficit)
+    };
+  }
+
+  const ruthlessReasons = {
+    margin: 'Batas margin produksi',
+    stock: 'Stok minuman habis',
+    reserve: 'Cadangan dua bar besok',
+    sleep: 'Jam tidur malam event',
+    session: 'Sesi otomatis berakhir',
+    reset: 'Reset harian'
+  };
+
+  function renderRuthlessStop(s) {
+    if (!s.isPremium && !s.ruthlessActive) return '';
+    const plan = s.ruthlessStop;
+    const label = s.ruthlessActive ? 'Mode Tanpa Ampun · aktif' : 'Mode Tanpa Ampun · perkiraan jika dimulai sekarang';
+    if (!plan) return `<div class="card"><div class="eyebrow">${esc(label)}</div>
+      <div class="tiny">Tekan Perbarui untuk membaca stok, progres produksi, dan harga pasar.</div></div>`;
+    const immediate = plan.stopMs <= s.timers.now;
+    const when = formatWibClock(plan.stopMs, s.timers.now);
+    return `<div class="card">
+      <div class="eyebrow">${esc(label)}${s.hasOverride ? ' · simulasi' : ''}</div>
+      <div class="lead">${immediate ? 'Matikan sekarang' : 'Matikan pukul ' + esc(when)}</div>
+      ${pair(ruthlessReasons[plan.reason], formatWibClock(plan.limitMs, s.timers.now))}
+      ${s.ruthlessBread ? pair('Ruang yang disisakan untuk roti', fmtInt(s.ruthlessBread) + ' energi') : ''}
+      <div class="tiny">Estimasi memakai cooldown dan pemulihan energi saat ini, dengan jeda 5 menit sebelum batas. Setelah harga atau aktivitas berubah, tekan Perbarui.</div>
+      <button type="button" id="btn-ruthless-ics">Unduh pengingat berhenti (.ics)</button>
+    </div>`;
+  }
+
   function dashboardBread() {
     const counter = document.querySelector('[data-testid="bread-today"]');
     const quota = counter?.textContent.match(/(\d+)\s*\/\s*(\d+)/);
@@ -5326,6 +5458,24 @@
     const regen = Core.recoveryPerMinute(userRegion, regionState?.state || regionState, convoy.fieldHospitalPct);
     const plan = { stock: Math.floor(energyDrinks), capacity: energyMax, energy: liveEnergy,
       spare: Math.max(0, weaponStop - workEnergyToday), reserveBars: 2, timers, limited, affordable: advisor.safeEdBuyCount, regen };
+    const ruthlessHud = readRuthlessDashboard();
+    const ruthlessActive = Boolean(ruthlessHud?.active);
+    const ruthlessBread = breadPower;
+    const ruthlessWorked = ov.workEnergyToday === '' ? ruthlessHud?.worked ?? workEnergyToday : workEnergyToday;
+    const ruthlessStock = ov.energyDrinks === '' ? ruthlessHud?.stock ?? energyDrinks : energyDrinks;
+    const ruthlessEnergy = ruthlessActive ? ruthlessHud.energy ??
+      (ruthlessHud.deficit != null && ruthlessStock >= energyMax ? Math.max(0, energyMax - ruthlessHud.deficit) : liveEnergy) : liveEnergy;
+    const ruthlessReady = fresh('globalMarket') && fresh('companies') &&
+      (fresh('me') || ruthlessHud?.worked != null) && (stockKnown || ruthlessHud?.stock != null) && weaponPlan != null;
+    const ruthlessStop = ruthlessReady && (isPremium || ruthlessActive) ? Core.calcRuthlessStop({
+      timers: { ...timers, secToEdReady: ruthlessHud?.ready ?? timers.secToEdReady },
+      capacity: energyMax, energy: ruthlessEnergy, stock: ruthlessStock,
+      spare: weaponStop - ruthlessWorked,
+      reserve: plan.reserveBars ? energyMax * plan.reserveBars : 0, bread: ruthlessBread,
+      regen: fresh('convoy') && userRegion?.infrastructure?.indexes ? regen : Math.max(2.10,regen),
+      eventSleepMs: eventNight?.sleep,
+      sessionEndMs: ruthlessHud?.endsSec != null ? planAt + ruthlessHud.endsSec * 1000 : null
+    }) : null;
     const drink = Core.drinkPlan({ ...plan, bread: rations, breadReady, until, eventMeals: eventActive });
     const rationEnergy = energyDrinks + (eventActive ? drink.breadEnergy : breadPower);
     const simAllEd = runSim(rawRate, workEnergyToday, rationEnergy);
@@ -5362,6 +5512,7 @@
       activeTraining,
       trainingPlan,
       breadSupply, breadPower, eventNight,
+      ruthlessStop, ruthlessActive, ruthlessBread,
       trainOptions,
       nextTrainChoice,
       advisor, convoyPlan, cfg, stock, war, deals, quotesReady, drink, marginStop, weaponPlan, regen, stockKnown, firstSale, listingsKnown, priceReady, stockValue,
@@ -5830,6 +5981,7 @@
       ${s.rawRate ? pair(`${raw} per giliran penuh`, `${fmtInt(sims.oneShift.netUnits)} unit`) : ''}
       ${s.mfgRate ? pair(`${product} per giliran penuh`, `${fmtInt(sims.mfgOneShift.netUnits)} unit`) : ''}
       </div>
+      ${renderRuthlessStop(s)}
       ${renderDrinkPlan(s)}
       ${renderWar(s)}
       <div class="card">
@@ -6529,6 +6681,34 @@
     }
   }
 
+  function downloadCalendar(ics, filename) {
+    const url = URL.createObjectURL(new Blob([ics], { type: 'text/calendar;charset=utf-8' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    setTimeout(() => {
+      link.remove();
+      URL.revokeObjectURL(url);
+    }, 1000);
+  }
+
+  function exportRuthlessStopIcs() {
+    const s = buildSnapshot();
+    const plan = s.ruthlessStop;
+    if (!plan) {
+      announce('Perbarui data Produksi sebelum mengunduh jadwal.');
+      return;
+    }
+    const details = [
+      ruthlessReasons[plan.reason] + ' sekitar ' + formatWibClock(plan.limitMs, s.timers.now) + '.',
+      'Hitung ulang jika harga atau aktivitas berubah.'
+    ].join('\n');
+    downloadCalendar(Core.buildRuthlessStopIcs(plan, details), 'parlamentum-stop-tanpa-ampun.ics');
+    announce('Pengingat Mode Tanpa Ampun disimpan.');
+  }
+
   function exportTrainingScheduleIcs() {
     const s = buildSnapshot();
     const events = [];
@@ -6595,17 +6775,7 @@
       return;
     }
     const ics = Core.buildTrainingIcsCalendar(events);
-    const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'parlamentum-jadwal-latihan.ics';
-    document.body.appendChild(a);
-    a.click();
-    setTimeout(() => {
-      try { a.remove(); } catch (_) {}
-      URL.revokeObjectURL(url);
-    }, 1000);
+    downloadCalendar(ics, 'parlamentum-jadwal-latihan.ics');
     announce(`Jadwal (${events.length} pengingat sesuai jam bangun) disimpan ke .ics`);
   }
 
@@ -7008,6 +7178,8 @@
           const fold = shadowRoot.getElementById('convoy-list');
           if (fold) { fold.open = true; fold.scrollIntoView({block:'start'}); }
         }
+      } else if (btn.id === 'btn-ruthless-ics') {
+        exportRuthlessStopIcs();
       } else if (btn.id === 'btn-export-ics') {
         exportTrainingScheduleIcs();
       } else if (btn.id === 'btn-test-chime') {
