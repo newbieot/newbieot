@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Parlamentum Helper — Hitung Hasil, Untung, Serangan & Terjemah Chat
 // @namespace    https://posnew.com/tools
-// @version      1.17.0
+// @version      1.18.0
 // @description  Edisi Loki_NEL untuk Besi dan Senjata T1. Laba, batas upah 7 hari, pajak negara, antrean pasar, latihan WIB, serangan dan terjemahan.
 // @author       Ikhsan Radiansyah (PosNew Hub)
 // @match        https://parlamentum.org/*
@@ -1955,6 +1955,9 @@
     return { baseSec, finalSec, regionDisc, libDisc, convoyDisc, premDisc, totalDisc, finalMult };
   }
 
+  const TRAINING_FOCUS_START = Date.parse('2027-01-02T00:00:00+07:00');
+  const TRAINING_FOCUS_STATS = { strength_first: 'strength', economy_first: 'economy', education_first: 'education' };
+
   /**
    * Multi-step sleep-aware training scheduler (local timezone aware) balancing zero overnight idle
    * with flexible stat goals for any player level.
@@ -1990,6 +1993,8 @@
     const targetStr = Math.max(postStats.strength + 50, Math.floor(toNum(opts.targetStr, 300)));
     const allowNightEdu = opts.allowNightEdu !== undefined ? Boolean(opts.allowNightEdu) : true;
     const dayFocus = opts.dayFocus || 'auto'; // 'auto' | 'strength_first' | 'economy_first' | 'education_first' | 'anti_idle'
+    const focusRuleActive = nowMs >= TRAINING_FOCUS_START;
+    const selectedStat = focusRuleActive && Object.hasOwn(TRAINING_FOCUS_STATS, dayFocus) ? TRAINING_FOCUS_STATS[dayFocus] : null;
 
     const localDayStartMs = (ms) => {
       const shifted = ms + TZ_OFFSET_MS;
@@ -2051,6 +2056,8 @@
       }
     }
 
+    const focusFitsBeforeSleep = selectedStat && postStats.economy >= targetEco && !singleNightMode &&
+      planStartMs + statDurations[selectedStat].durationSec * 1000 <= targetSleepStartMs;
     const candidates = [];
     const evalChain = (steps) => {
       const last = steps[steps.length - 1];
@@ -2063,7 +2070,18 @@
       const efficiencyPct = Math.min(100, (activeMin / spanMin) * 100);
 
       let sumGoal = 0;
+      let focusedSteps = 0;
+      let focusedDaySteps = 0;
+      let usesSelectedFocus = false;
       for (const st of steps) {
+        if (st.focusAfterTarget) {
+          usesSelectedFocus = true;
+          if (st.key === selectedStat) {
+            focusedSteps++;
+            if (!st.isOvernight) focusedDaySteps++;
+          }
+          continue;
+        }
         if (st.key === 'strength') {
           const base =
             dayFocus === 'strength_first'
@@ -2100,16 +2118,19 @@
         }
       }
 
+      if (focusFitsBeforeSleep && focusedDaySteps === 0) return;
       const idleWeight =
-        dayFocus === 'anti_idle' ? 15 : dayFocus === 'economy_first' || dayFocus === 'education_first' ? 5.5 : 9;
+        usesSelectedFocus ? 9 : dayFocus === 'anti_idle' ? 15 : dayFocus === 'economy_first' || dayFocus === 'education_first' ? 5.5 : 9;
       const goalWeight = dayFocus === 'anti_idle' ? 1.5 : 2.5;
       const overshootMin = reachedSleep ? Math.max(0, (last.endMs - targetWakeMs) / 60000) : 0;
+      // Prefer an extra level in the chosen stat when the sleep fit is within half an hour.
+      const focusValue = focusedSteps * 30 * idleWeight;
       const score =
         (reachedSleep ? 100000 : 0) -
         sleepIdleMin * idleWeight +
-        sumGoal * goalWeight +
+        sumGoal * goalWeight + focusValue +
         steps.length * 4 -
-        overshootMin * 0.12;
+        overshootMin * (usesSelectedFocus ? idleWeight : 0.12);
       candidates.push({
         steps,
         reachedSleep,
@@ -2125,11 +2146,14 @@
     const maxDepth = 6;
     const dfs = (tMs, stats, steps) => {
       if (steps.length >= maxDepth) return;
-      for (const k of keys) {
+      const focusAfterTarget = Boolean(selectedStat && stats.economy >= targetEco);
+      const choices = !focusAfterTarget ? keys : allowNightEdu && selectedStat !== 'education'
+        ? [selectedStat, 'education'] : [selectedStat];
+      for (const k of choices) {
         const targetLv = stats[k] + 1;
         const d = calcTrainingDurationSec({ ...durEnv, targetLevel: targetLv, education: stats.education });
         const endMs = tMs + d.finalSec * 1000;
-        const isOvernight = singleNightMode || endMs >= targetSleepStartMs;
+        const isOvernight = singleNightMode || (focusAfterTarget ? endMs > targetSleepStartMs : endMs >= targetSleepStartMs);
         const step = {
           key: k,
           label: labels[k],
@@ -2138,7 +2162,8 @@
           startMs: tMs,
           endMs,
           durationSec: d.finalSec,
-          isOvernight
+          isOvernight,
+          focusAfterTarget
         };
         const nextSteps = steps.concat(step);
         if (isOvernight || nextSteps.length >= maxDepth) {
@@ -2201,8 +2226,58 @@
       fullSleepEduSec,
       resolvedTargetEco: targetEco,
       resolvedTargetEdu: targetEdu,
-      tzOffsetMin
+      tzOffsetMin,
+      focusRuleActive
     };
+  }
+
+  function calcTrainingForecast(opts, initialPlan = calcTrainingSleepPlan(opts)) {
+    const dayMs = 86400000;
+    const offset = initialPlan.tzOffsetMin * 60000;
+    const now = toNum(opts.nowMs, Date.now());
+    const today = Math.floor((now + offset) / dayMs) * dayMs - offset;
+    const sleepMin = parseClockMinutes(opts.sleepTime, 22 * 60 + 30);
+    const wakeMin = parseClockMinutes(opts.wakeTime, 6 * 60);
+    const stats = {
+      strength: Math.max(0, Math.floor(toNum(opts.strength, 0))),
+      economy: Math.max(0, Math.floor(toNum(opts.economy, 0))),
+      education: Math.max(0, Math.floor(toNum(opts.education, 0)))
+    };
+    let availableAt = now;
+    const active = opts.activeTraining;
+    if (active?.endsAtMs > now) {
+      availableAt = active.endsAtMs;
+      if (Object.hasOwn(stats, active.key)) {
+        stats[active.key] = Math.max(stats[active.key], toNum(active.targetLv, stats[active.key] + 1));
+      }
+    }
+    function project(steps) {
+      for (const step of steps) {
+        stats[step.key] = step.targetLv;
+        availableAt = step.endMs;
+      }
+    }
+    if (initialPlan.bestPlan?.firstStep.startMs < today + dayMs) {
+      project(initialPlan.bestPlan.steps);
+    }
+
+    const days = [];
+    for (let i = 1; i <= 3; i++) {
+      const dateMs = today + i * dayMs;
+      const morning = sleepWindow(dateMs - (wakeMin <= sleepMin ? dayMs : 0), sleepMin, wakeMin, opts.eventNight);
+      const evening = sleepWindow(dateMs + (wakeMin <= sleepMin ? 0 : dayMs), sleepMin, wakeMin, opts.eventNight);
+      const startMs = Math.max(morning.wakeMs, availableAt);
+      if (startMs > evening.sleepStartMs || startMs >= dateMs + dayMs) {
+        days.push({ dateMs, steps: [], busyUntilMs: availableAt, totalGold: 0 });
+        continue;
+      }
+      const best = calcTrainingSleepPlan({ ...opts, ...stats, activeTraining: null, nowMs: startMs }).bestPlan;
+      const steps = best?.steps || [];
+      project(steps);
+      days.push({ dateMs, steps, totalGold: best?.totalGold || 0, sleepIdleMin: best?.sleepIdleMin,
+        reachedSleep: best?.reachedSleep, projectedStats: { ...stats } });
+    }
+    return days;
   }
 
   /**
@@ -2377,6 +2452,7 @@
     parseClockMinutes,
     calcTrainingDurationSec,
     calcTrainingSleepPlan,
+    calcTrainingForecast,
     clampToWakeTimeIfSleeping,
     getImgBbDirectUrl, insertPressImageMarkdown,
     convoyItems, readStores, warPlan, convoyRecipes, convoyBudget, drinkPlan, calcRuthlessStop, buildRuthlessStopIcs, breadRations, midnightForEvent, recoveryPerMinute,
@@ -2401,7 +2477,7 @@
   pageWin.__PARLAMENTUM_HELPER_LOADED__ = true;
 
   const Core = (typeof globalThis !== 'undefined' && globalThis.ParlamentumHelperCore) || window.ParlamentumHelperCore;
-  const VERSION = '1.17.0';
+  const VERSION = '1.18.0';
   const STORAGE_KEY = 'parlamentum_helper_prefs_v1';
   const HEADERS_KEY = 'parlamentum_helper_auth_hdrs_v2';
   const TR_CACHE_KEY = 'parlamentum_helper_tr_cache_v1';
@@ -5677,7 +5753,7 @@
 
     // Smart sleep-aware training schedule planner (exact official duration formula)
     const userIdeology = Core.extractIdeology(userStateDetail);
-    const trainingPlan = Core.calcTrainingSleepPlan({
+    const trainingInputs = {
       nowMs: Date.now(),
       tzOffsetMinutes: localTz.offsetMin,
       activeTraining,
@@ -5700,7 +5776,8 @@
       targetStr: Math.max(strength + 50, 300),
       allowNightEdu: state.allowNightEdu,
       dayFocus: state.trainDayFocus
-    });
+    };
+    const trainingPlan = Core.calcTrainingSleepPlan(trainingInputs);
 
     // Next training gold cost options (in Parlamentum, training to level N costs N Gold)
     const trainOptions = {
@@ -5897,6 +5974,7 @@
       timers,
       activeTraining,
       trainingPlan,
+      trainingInputs,
       breadSupply, breadPower, eventNight,
       ruthlessStop, ruthlessActive, ruthlessBread,
       trainOptions,
@@ -6426,6 +6504,34 @@
     return `${hh}.${mm}`;
   }
 
+  function renderTrainingForecast(s) {
+    const days = Core.calcTrainingForecast(s.trainingInputs, s.trainingPlan);
+    const dateLabel = new Intl.DateTimeFormat('id-ID', { timeZone: s.localTz.tz, weekday: 'long', day: 'numeric', month: 'short' });
+    const dateShort = new Intl.DateTimeFormat('id-ID', { timeZone: s.localTz.tz, day: 'numeric', month: 'short' });
+    const total = days.reduce((sum, day) => sum + day.totalGold, 0);
+    const rows = days.map(day => {
+      const date = dateShort.format(day.dateMs);
+      const when = ms => dateShort.format(ms) === date ? fmtWibHm(ms)
+        : dateShort.format(ms) + ' ' + fmtWibHm(ms);
+      const steps = day.steps.map(st => `<tr>
+        <td>${esc(when(st.startMs))} → ${esc(when(st.endMs))}</td>
+        <td><strong>${esc(st.label)} ${fmtInt(st.targetLv)}</strong>${st.isOvernight ? '<div class="tiny">Slot tidur</div>' : ''}</td>
+        <td class="r">${fmtInt(st.costGold)}</td>
+      </tr>`).join('');
+      return `<div class="card">
+        <div class="card-hd"><strong>${esc(dateLabel.format(day.dateMs))} WIB</strong>${day.steps.length ? '<span class="tiny">' + fmtEmas(day.totalGold, 0) + '</span>' : ''}</div>
+        ${steps ? `<table><thead><tr><th>Jam</th><th>Latihan</th><th class="r">Emas</th></tr></thead><tbody>${steps}</tbody></table>
+          ${day.reachedSleep ? pair('Waktu tidur tanpa latihan', day.sleepIdleMin ? fmtHmDuration(day.sleepIdleMin * 60) : '0 mnt') : ''}`
+          : '<p class="tiny">' + (day.busyUntilMs ? 'Latihan sebelumnya selesai ' + esc(when(day.busyUntilMs)) + '.' : 'Belum ada sesi yang bisa dijadwalkan.') + '</p>'}
+      </div>`;
+    }).join('');
+    return `<details class="fold" style="margin-top:8px">
+      <summary>Rencana 3 hari berikutnya · ${fmtEmas(total, 0)}</summary>
+      <p class="tiny">Proyeksi jika latihan dimulai sesuai jam ini. Durasi memakai bonus latihan saat ini. Jadwal dihitung ulang saat waktu mulai, stat, atau bonus berubah.</p>
+      ${rows}
+    </details>`;
+  }
+
   function renderTrainingSleepCard(s) {
     const tp = s.trainingPlan;
     if (!tp || !tp.bestPlan) return '';
@@ -6495,6 +6601,7 @@
           <button type="button" class="chip ${state.trainNotifyEnabled ? 'active' : ''}" id="btn-toggle-train-notif" title="Bunyi & notifikasi browser saat tab terbuka tepat ketika latihan selesai">Pengingat Tab: ${state.trainNotifyEnabled ? 'Aktif' : 'Mati'}</button>
           <button type="button" class="chip" id="btn-test-chime" title="Tes suara pengingat (menggunakan volume Media)">Tes Bunyi</button>
         </div>
+        ${renderTrainingForecast(s)}
         <details class="fold" style="margin-top:8px;">
           <summary>Atur Jam Tidur (${esc(state.sleepTime)}–${esc(state.wakeTime)} ${esc(tzLbl)}) &amp; Target Stat</summary>
           <div class="row" style="margin-bottom:7px;">
@@ -6530,7 +6637,8 @@
             </div>
           </div>
           <label class="toggle-line" style="cursor:pointer;margin-bottom:7px;">
-            <span>Boleh naikkan <strong>Pendidikan</strong> khusus slot tidur (makin cepat + hasil pabrik naik)</span>
+            <span>${tp.focusRuleActive ? 'Izinkan <strong>Pendidikan</strong> untuk mengisi jadwal siang atau tidur'
+              : 'Boleh naikkan <strong>Pendidikan</strong> khusus slot tidur (makin cepat + hasil pabrik naik)'}</span>
             <input id="chk-night-edu" type="checkbox" ${state.allowNightEdu ? 'checked' : ''}>
           </label>
           <div class="tiny" style="line-height:1.55;">
