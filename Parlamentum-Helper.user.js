@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Parlamentum Helper — Hitung Hasil, Untung, Serangan & Terjemah Chat
 // @namespace    https://posnew.com/tools
-// @version      1.18.0
+// @version      1.19.0
 // @description  Edisi Loki_NEL untuk Besi dan Senjata T1. Laba, batas upah 7 hari, pajak negara, antrean pasar, latihan WIB, serangan dan terjemahan.
 // @author       Ikhsan Radiansyah (PosNew Hub)
 // @match        https://parlamentum.org/*
@@ -2477,7 +2477,7 @@
   pageWin.__PARLAMENTUM_HELPER_LOADED__ = true;
 
   const Core = (typeof globalThis !== 'undefined' && globalThis.ParlamentumHelperCore) || window.ParlamentumHelperCore;
-  const VERSION = '1.18.0';
+  const VERSION = '1.19.0';
   const STORAGE_KEY = 'parlamentum_helper_prefs_v1';
   const HEADERS_KEY = 'parlamentum_helper_auth_hdrs_v2';
   const TR_CACHE_KEY = 'parlamentum_helper_tr_cache_v1';
@@ -2747,6 +2747,7 @@
   // ---- Live Store ----
   const prefs = loadPrefs();
   const VALID_TABS = new Set(['prod', 'profit', 'workers', 'train', 'combat', 'chat', 'settings']);
+  const TATARSTAN_REGION = { slug: 'ru-tatarstan', name: 'Tatarstan' };
   const state = {
     open: Boolean(prefs.open),
     activeTab: VALID_TABS.has(prefs.activeTab) ? prefs.activeTab : 'prod',
@@ -2801,6 +2802,8 @@
     edCostGold: Core.toNum(prefs.edCostGold, 0.1),
     targetPct: Core.toNum(prefs.targetPct, 35),
     combatRegionSlug: prefs.combatRegionSlug || '',
+    combatRegionRequest: null,
+    combatMapLink: '',
     combatEnergyMode: prefs.combatEnergyMode || 'bar',
     combatCustomEnergy: Core.toNum(prefs.combatCustomEnergy, 300),
     combatWhatIfStr: 0,
@@ -2864,6 +2867,7 @@
     if (!data || typeof data !== 'object') return;
     const slug = data.slug || (fallbackKey && !String(fallbackKey).startsWith('cm') ? fallbackKey : '');
     if (slug) state.regionDetails[slug] = data;
+    if (fallbackKey) state.regionDetails[fallbackKey] = data;
     if (data.id) {
       state.regionDetailsById[data.id] = data;
       state.regionsById[data.id] = { ...(state.regionsById[data.id] || {}), ...data };
@@ -3116,6 +3120,28 @@
     const json = unwrapObj(await res.json());
     ingestApiResponse(path.split('?')[0], json);
     return json;
+  }
+
+  async function selectCombatRegion(key) {
+    state.combatRegionSlug = key;
+    savePrefs({ combatRegionSlug: key });
+    const request = key ? { key } : null;
+    state.combatRegionRequest = request;
+    renderUI();
+    if (!request) return;
+
+    try {
+      const region = await apiGet(`/api/regions/${encodeURIComponent(key)}`);
+      const ownerId = region?.state?.id || region?.stateId;
+      if (ownerId) await apiGet(`/api/states/${encodeURIComponent(ownerId)}`);
+    } catch (_) {
+      // The combat tab reports incomplete data and Perbarui retries the requests.
+    } finally {
+      if (state.combatRegionRequest === request) {
+        state.combatRegionRequest = null;
+        renderUI();
+      }
+    }
   }
 
   // ---- Cross-Origin Translation Engine ----
@@ -5711,13 +5737,19 @@
         })
       : null;
 
-    const combatRegion =
-      (state.combatRegionSlug && (state.regionDetails[state.combatRegionSlug] || state.regionsBySlug[state.combatRegionSlug])) ||
-      userRegion ||
-      rawRegion;
-    const combatStateId = combatRegion?.state?.id || userStateId;
-    const combatStateDetail = state.stateDetails[combatStateId] || userStateDetail;
-    const combatIdeology = Core.extractIdeology(combatStateDetail);
+    const combatKey = state.combatRegionSlug;
+    const combatRegion = combatKey
+      ? state.regionDetails[combatKey] || state.regionsBySlug[combatKey] || getRegionDetailForId(combatKey)
+      : userRegion;
+    const combatStateId = combatRegion?.state?.id || combatRegion?.stateId;
+    const combatStateDetail = state.stateDetails[combatStateId];
+    const combatIdeology = Core.extractIdeology(combatStateDetail?.state || combatStateDetail) ||
+      Core.extractIdeology(combatRegion?.state);
+    const militaryIdx = Core.toNum(combatRegion?.infrastructure?.indexes?.military, null);
+    const electricityIdx = Core.toNum(combatRegion?.infrastructure?.indexes?.electricity, null);
+    const independent = !combatStateId && (combatRegion?.state === null || combatRegion?.stateId === null);
+    const combatRegionReady = militaryIdx !== null && electricityIdx !== null &&
+      (Boolean(combatIdeology) || independent || ov.combatNationalism !== 'auto');
     const liveCombatNat = combatIdeology.includes('NATIONAL');
     const combatNationalism =
       ov.combatNationalism === 'yes' ? true : ov.combatNationalism === 'no' ? false : liveCombatNat;
@@ -5740,8 +5772,8 @@
       level: level + Core.toNum(state.combatWhatIfLv, 0),
       strength: strength + Core.toNum(state.combatWhatIfStr, 0),
       energy: combatEnergy,
-      militaryIdx: Core.toNum(combatRegion?.infrastructure?.indexes?.military, 0),
-      electricityIdx: Core.toNum(combatRegion?.infrastructure?.indexes?.electricity, 0),
+      militaryIdx,
+      electricityIdx,
       crown: Core.calcCrownMultiplier(combatRegion?.city?.rank),
       nationalism: combatNationalism,
       convoyForwardPct: combatForwardPct,
@@ -6040,6 +6072,7 @@
       econ,
       combat,
       combatRegion,
+      combatRegionReady,
       combatNationalism
     };
   }
@@ -6786,20 +6819,23 @@
 
   function renderCombatTab(s) {
     const c = s.combat;
-    const regionName = s.combatRegion?.name || 'Lokasi Sekarang';
+    const regionName = s.combatRegion?.name || (state.combatRegionSlug === TATARSTAN_REGION.slug
+      ? TATARSTAN_REGION.name : state.combatRegionSlug || 'Lokasi saat ini');
     const totalBonusPct = (c.buffMult - 1) * 100;
-    const regionOptions = state.regionsList.length
-      ? state.regionsList
-          .slice()
-          .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')))
-          .map(
-            (r) =>
-              `<option value="${esc(r.slug || r.code || r.id)}" ${
-                s.combatRegion && (r.slug === s.combatRegion.slug || r.id === s.combatRegion.id) ? 'selected' : ''
-              }>${esc(r.name)}</option>`
-          )
-          .join('')
-      : `<option value="">${esc(regionName)}</option>`;
+    const regions = new Map();
+    for (const region of [TATARSTAN_REGION, ...state.regionsList, ...Object.values(state.regionDetails)]) {
+      const key = region?.slug || region?.code || region?.id;
+      if (key && region.name) regions.set(key, region);
+    }
+    const selected = state.combatRegionSlug;
+    const selectedKey = selected && ([...regions].find(([key, region]) => key === selected || region.id === selected)?.[0] || selected);
+    if (selectedKey && !regions.has(selectedKey)) regions.set(selectedKey, { name: regionName });
+    const regionOptions = `<option value="" ${selected ? '' : 'selected'}>Ikuti lokasi saya</option>` +
+      [...regions].sort((a, b) => a[1].name.localeCompare(b[1].name, 'id'))
+        .map(([key, region]) => `<option value="${esc(key)}" ${key === selectedKey ? 'selected' : ''}>${esc(region.name)}</option>`)
+        .join('');
+    const ready = s.combatRegionReady && !state.combatRegionRequest;
+    const loading = state.combatRegionRequest || state.syncing;
 
     const weaponRows = c.weapons
       .map(
@@ -6836,9 +6872,9 @@
       <div class="card">
         <div class="card-hd">
           <span class="card-title">Kekuatan serangan</span>
-          <span class="badge ok">Bonus ${fmtSignedPctVal(totalBonusPct, 0)}</span>
+          ${ready ? `<span class="badge ok">Bonus ${fmtSignedPctVal(totalBonusPct, 0)}</span>` : ''}
         </div>
-        <div class="kpi-grid">
+        ${ready ? `<div class="kpi-grid">
           <div class="kpi">
             <div class="kpi-label">Serangan T1 (${fmtInt(c.energy)} E)</div>
             <div class="kpi-val num pos">${fmtInt(c.weapons[0].mean)}</div>
@@ -6857,7 +6893,9 @@
         </div>
         <div class="tiny" style="margin-top:8px;">
           Rincian bonus di <strong>${esc(regionName)}</strong>: Militer Kota <strong>+${fmtPct(c.bMilitary, 0)}</strong> · Ideologi Nasionalisme <strong>${c.bNationalism > 0 ? '+10%' : '0%'}</strong> · Konvoi Komando Depan <strong>+${fmtPct(c.bKd, 0)}</strong>.
-        </div>
+        </div>` : `<div role="status" class="tiny">${loading
+          ? `Memuat bonus ${esc(regionName)}…`
+          : `Bonus ${esc(regionName)} belum terbaca. Tekan Perbarui untuk mencoba lagi.`}</div>`}
       </div>
 
       <div class="card">
@@ -6879,15 +6917,22 @@
               : ''
           }
         </div>
-        <table>
+        <form id="form-combat-map" class="row" style="margin-bottom:9px;align-items:end;">
+          <div class="field">
+            <label for="inp-combat-map">Tautan wilayah dari Peta</label>
+            <input id="inp-combat-map" type="text" value="${esc(state.combatMapLink)}" placeholder="/map?region=ru-tatarstan" required>
+          </div>
+          <button class="icon-btn" type="submit">Pakai Wilayah</button>
+        </form>
+        ${ready ? `<table>
           <thead>
             <tr><th>Senjata</th><th class="r">Rata-rata / Normal</th><th class="r">Jika Kritis (1,5×)</th></tr>
           </thead>
           <tbody>${weaponRows}</tbody>
-        </table>
+        </table>` : ''}
       </div>
 
-      <details class="fold">
+      ${ready ? `<details class="fold">
         <summary>Serangan Kapal / Drone &amp; Simulasi Tambah Kekuatan</summary>
         <div class="row" style="margin-bottom:9px;">
           <div class="field"><label for="inp-whatif-str">Coba Tambah Kekuatan (+)</label><input id="inp-whatif-str" type="number" step="5" value="${esc(state.combatWhatIfStr)}"></div>
@@ -6898,7 +6943,7 @@
           <thead><tr><th>Kapal / Drone (40 energi/blok)</th><th class="r">Rata-rata / Normal</th><th class="r">XP</th></tr></thead>
           <tbody>${heavyRows}</tbody>
         </table>
-      </details>
+      </details>` : ''}
     `;
   }
 
@@ -7560,18 +7605,7 @@
         state.trBoxTarget = el.value;
         setReplyLanguageEverywhere(el.value, false);
       } else if (el.id === 'sel-combat-region') {
-        state.combatRegionSlug = el.value;
-        savePrefs({ combatRegionSlug: el.value });
-        if (el.value && !state.regionDetails[el.value]) {
-          apiGet(`/api/regions/${encodeURIComponent(el.value)}`)
-            .then((reg) => {
-              if (reg?.state?.id && !state.stateDetails[reg.state.id]) {
-                return apiGet(`/api/states/${encodeURIComponent(reg.state.id)}`);
-              }
-            })
-            .catch(() => {});
-        }
-        renderUI();
+        selectCombatRegion(el.value);
       } else if (el.id === 'sel-combat-energy') {
         state.combatEnergyMode = el.value;
         savePrefs({ combatEnergyMode: el.value });
@@ -7591,6 +7625,29 @@
     // rebuilding the form and discarding a partially entered number.
     body.addEventListener('input', e => {
       if (e.target.id === 'txt-tr-source') state.trBoxSource = e.target.value;
+      if (e.target.id === 'inp-combat-map') {
+        state.combatMapLink = e.target.value;
+        e.target.setCustomValidity('');
+      }
+    });
+    body.addEventListener('submit', e => {
+      if (e.target.id !== 'form-combat-map') return;
+      e.preventDefault();
+      const input = shadowRoot.getElementById('inp-combat-map');
+      let key = '';
+      try {
+        const url = new URL(input.value.trim(), location.origin);
+        if (url.origin === location.origin && url.pathname === '/map') {
+          key = url.searchParams.get('region') || '';
+        }
+      } catch (_) {}
+      if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/i.test(key)) {
+        input.setCustomValidity('Tempel tautan wilayah dari Peta Parlamentum.');
+        input.reportValidity();
+        return;
+      }
+      state.combatMapLink = '';
+      selectCombatRegion(key);
     });
     body.addEventListener('change', (e) => {
       const el = e.target;
